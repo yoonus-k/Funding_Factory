@@ -69,7 +69,7 @@ import sqlite3
 #     restricted news releases because nothing on the box knew when one was.
 # v54 multi-hedge routing live: one factory account per signal, the per-trade
 #     gate, missed signals, dynamic K on trailing lines, per-phase line types.
-SCHEMA_VERSION = 55
+SCHEMA_VERSION = 56
 
 
 class SchemaVersionError(RuntimeError):
@@ -2855,6 +2855,24 @@ V55 = [
 ]
 
 
+V56 = [
+    # **THE MIRROR'S RESULT IN MONEY** (v56). The run-on split turned
+    # `mirror_exit` into money with a contract size of 100 and no currency
+    # conversion, which is gold. On GBPJPY it booked a 736 USD mirror as
+    # 119.04 and called the other 617 "run-on". The agent now reports the
+    # open position's own profit at the moment the prop leg closed -- the
+    # broker's figure, in the account currency, for any symbol.
+    "ALTER TABLE hedge_position ADD COLUMN mirror_pnl REAL",
+    # **THE PUSH IS MEASURED IN SPREADS, PER SYMBOL** (v56). A percent of
+    # price suits gold and nothing else: 0.01% is 0.38 on gold (two spreads)
+    # and 2 pips on GBPJPY (about one), which is no push at all. The race it
+    # prevents is a spread wide plus the two brokers' quote gap, so the agent
+    # now pushes this many of the hedge symbol's OWN live spreads, and the
+    # percent survives only as a floor.
+    "ALTER TABLE factory_policy ADD COLUMN mirror_bracket_spreads REAL",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2910,6 +2928,7 @@ MIGRATIONS: dict[int, list[str]] = {
     53: V53,
     54: V54,
     55: V55,
+    56: V56,
 }
 
 

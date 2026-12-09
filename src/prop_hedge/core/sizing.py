@@ -329,6 +329,7 @@ def mirrored_order_type(order_type: "OrderType") -> "OrderType":
 def mirrored_brackets(
     *, prop_sl: float | None, prop_tp: float | None,
     prop_is_long: bool = True, buffer_pct: float = 0.0,
+    push: float = 0.0,
 ) -> tuple[float | None, float | None]:
     r"""The hedge's SL and TP: the prop trade's brackets, swapped and widened.
 
@@ -407,8 +408,17 @@ def mirrored_brackets(
     # takes `b` more on a prop win, every trade, rather than only in the race.
     # That is the premium for never meeting the race at all, and the friction
     # model measures it like any other cost.
+    #
+    # `push` is the same thing in PRICE, measured from the hedge symbol's own
+    # spread (`HedgeRole.bracket_push`). The percent is its floor: each
+    # bracket moves by whichever is larger at that bracket's price.
     out = max(0.0, float(buffer_pct)) / 100.0
-    shift = 1.0 + (out if prop_is_long else -out)
-    hedge_sl = None if prop_tp is None else prop_tp * shift
-    hedge_tp = None if prop_sl is None else prop_sl * shift
-    return hedge_sl, hedge_tp
+    push = max(0.0, float(push or 0.0))
+    way = 1.0 if prop_is_long else -1.0
+
+    def moved(px):
+        if px is None:
+            return None
+        return px + way * max(px * out, push)
+
+    return moved(prop_tp), moved(prop_sl)

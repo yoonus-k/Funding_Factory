@@ -1000,6 +1000,7 @@
         <div class="subtabbar" id="factory-subtabs">
             <span class="subtab-brand" id="factory-ready-title">🏭 Funding Factory</span>
             <button class="subtab active" data-sub="now">⚡ Now</button>
+            <button class="subtab" data-sub="portfolio">🗂 Portfolio</button>
             <button class="subtab" data-sub="routing">🔀 Routing
                 <span class="badge" id="badge-routing" style="display:none"></span></button>
             <button class="subtab" data-sub="hedge">💰 Hedge
@@ -1224,6 +1225,47 @@
              down it. The history is the thing you come to READ, so it
              gets a tab of its own and Now goes back to being one
              screen. -->
+        <!-- **EVERY ACCOUNT ON ONE TABLE.** Now describes one account at a
+             time; this is the whole book. Each row is the same card Now
+             draws (`factory.portfolio` calls `lineage_card`), so the two can
+             never disagree. A row opens that account on Now, where its
+             buttons are. -->
+        <div class="sub-panel" id="fsub-portfolio">
+        <div class="portfolio-grid tight" id="pf-stats" style="margin-bottom:1.25rem;"></div>
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">🗂 Accounts</span>
+                <span class="hint">one row per open account · click a row to open it on Now</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table pf-table">
+                    <thead>
+                        <tr class="ft-groups">
+                            <th colspan="3">Account</th>
+                            <th colspan="5" class="ft-edge">Prop</th>
+                            <th colspan="3" class="ft-edge">Trades &amp; hedge</th>
+                            <th colspan="3" class="ft-edge">Cover</th>
+                        </tr>
+                        <tr>
+                            <th>account</th><th>stage</th><th>state</th>
+                            <th class="num ft-edge">balance</th><th class="num">P&amp;L</th>
+                            <th class="num">to target</th><th class="num">to line</th>
+                            <th class="num" title="Today's loss against the firm's daily limit">today</th>
+                            <th class="num ft-edge">risk</th>
+                            <th class="num" title="trades · hedged · refused">trades</th>
+                            <th class="num" title="What the mirrors made or lost while mirroring. What a hedge did after its prop trade closed is in the tooltip.">hedge P&amp;L</th>
+                            <th class="num ft-edge">sunk</th>
+                            <th class="num" title="What the hedge returns if the account fails now">recovered</th>
+                            <th class="num">net if it fails</th>
+                        </tr>
+                    </thead>
+                    <tbody id="pf-rows"><tr><td colspan="14" class="hint">loading…</td></tr></tbody>
+                    <tfoot id="pf-foot"></tfoot>
+                </table>
+            </div>
+        </div>
+        </div><!-- /fsub-portfolio -->
+
         <div class="sub-panel" id="fsub-trades">
         <div class="portfolio-grid" id="ft-stats" style="margin-bottom:1.5rem;"></div>
         <div class="glass-panel panel">
@@ -2308,7 +2350,7 @@
                     takes profit at the bid, its mirror short stops out at the ask —
                     so the hedge is always closed first. These push it clear.</p>
                 <div class="form-grid">
-                    <label>Push the mirror's brackets out by %<input
+                    <label>Push the mirror's brackets out by at least %<input
                            name="mirror_bracket_buffer_pct" id="fp-bracketbuf"
                            type="number" step="0.005" min="0" max="1"
                            style="width:7rem">
@@ -2324,6 +2366,17 @@
                             both directions — that is the premium for never meeting the race.
                             <b>0 restores the old behaviour</b>, both brackets on the prop's
                             own numbers, where the hedge always stopped out first.</span>
+                    </label>
+                    <label>Push the mirror's brackets out by spreads<input
+                           name="mirror_bracket_spreads" id="fp-bracketspreads"
+                           type="number" step="0.1" min="0" max="10"
+                           style="width:7rem">
+                        <span class="hint">the push in the <b>hedge symbol's own live
+                            spread</b>, so it is right on gold, GBPJPY and NASDAQ alike
+                            with nothing to tune per symbol. The race is one spread wide
+                            plus the two brokers' quote gap, so <b>2</b> covers both. The
+                            percent above is the <b>floor</b> — each bracket moves by
+                            whichever is larger. 0 = percent only.</span>
                     </label>
                     <label>Day-count trade, up to lots<input
                            name="token_trade_max_lots" id="fp-tokenlots"

@@ -1727,3 +1727,62 @@ class TestClosingAMirrorFromTheDashboard:
         acts = role.handle(Event(kind=Kind.HEDGE_CLOSE_REQUESTED, prop_ticket=5001))
         assert [a.kind for a in acts] == ["closed"]
         assert role.open_hedge_lots() == 0.0
+
+
+class TestThePushIsMeasuredInSpreads:
+    """9 Dec 2026: 0.01% of price is two spreads on gold and about one on
+    GBPJPY, so the push now comes from the hedge symbol's OWN live spread and
+    the percent is only its floor."""
+
+    def _role(self, store, spreads, pct=0.0, spread_points=9.0):
+        m = Mandate(lineage_id="L1", stage="eval1", k_per_percent=60.0,
+                    lots_per_prop_lot=0.06, starting_balance=100_000.0,
+                    max_loss_points=9.0, max_hedge_lots=6.0,
+                    mirror_bracket_buffer_pct=pct,
+                    mirror_bracket_spreads=spreads,
+                    version=1, issued_at=NOW())
+        return HedgeRole(session=FakeSession(price=2650.0,
+                                             spread_points=spread_points),
+                         store=store, mandate=m, execute=True,
+                         require_confirm=False,
+                         symbol_map={"XAUUSD": "XAUUSD"})
+
+    def test_two_spreads_past_each_bracket_on_a_long(self, store):
+        role = self._role(store, spreads=2.0)  # quoted spread 0.10 -> 0.20
+        role.handle(prop_market_fill(sl=2646.85, tp=2657.56))
+        pair = store.get_pair(5001)
+        assert pair.hedge_sl == pytest.approx(2657.76)
+        assert pair.hedge_tp == pytest.approx(2647.05)
+
+    def test_a_short_pushes_both_brackets_down(self, store):
+        role = self._role(store, spreads=2.0)
+        role.handle(prop_market_fill(side=Side.SELL, sl=2657.56, tp=2646.85))
+        pair = store.get_pair(5001)
+        assert pair.hedge_sl == pytest.approx(2646.65)
+        assert pair.hedge_tp == pytest.approx(2657.36)
+
+    def test_the_percent_is_the_floor(self, store):
+        # 0.02% of 2657.56 is 0.53, more than two 0.10 spreads.
+        role = self._role(store, spreads=2.0, pct=0.02)
+        role.handle(prop_market_fill(sl=2646.85, tp=2657.56))
+        assert store.get_pair(5001).hedge_sl == pytest.approx(
+            2657.56 * 1.0002, abs=0.01)
+
+    def test_the_sweep_wants_what_the_open_asked_for(self, store):
+        role = self._role(store, spreads=2.0)
+        role.handle(prop_market_fill(sl=2646.85, tp=2657.56))
+        sent = len(role.session.sent)
+        acts = PairGuard(role=role).sweep(prop_open_tickets={5001},
+                                          prop_seen_at=NOW())
+        assert not any("should be" in (a.detail or "") for a in acts)
+        assert len(role.session.sent) == sent        # nothing re-sent
+
+    def test_the_ran_on_event_carries_the_brokers_money(self, store):
+        role = self._role(store, spreads=0.0)
+        role.handle(prop_market_fill())
+        hedge_ticket = store.get_pair(5001).hedge_ticket
+        role.session.set_profit(hedge_ticket, -123.45)
+        acts = role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=5001,
+                                 close_price=2657.56, volume=1.0,
+                                 volume_closed=1.0))
+        assert acts[0].event.extra["mirror_pnl"] == pytest.approx(-123.45)

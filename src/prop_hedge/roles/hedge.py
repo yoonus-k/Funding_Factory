@@ -72,7 +72,8 @@ def _apart(have: float | None, want: float | None, tol: float) -> bool:
     return abs(float(have) - float(want)) > tol
 
 
-def mirror_for(prop_sl, prop_tp, prop_side: Side, buffer_pct: float):
+def mirror_for(prop_sl, prop_tp, prop_side: Side, buffer_pct: float,
+               push: float = 0.0):
     """The mirror's brackets, pushed clear of the prop's own.
 
     **ONE FUNCTION, BECAUSE THERE ARE THREE CALL SITES** -- the open, the
@@ -85,7 +86,7 @@ def mirror_for(prop_sl, prop_tp, prop_side: Side, buffer_pct: float):
     return mirrored_brackets(
         prop_sl=prop_sl, prop_tp=prop_tp,
         prop_is_long=(prop_side is Side.BUY),
-        buffer_pct=float(buffer_pct or 0.0))
+        buffer_pct=float(buffer_pct or 0.0), push=float(push or 0.0))
 
 
 @dataclass(slots=True)
@@ -144,6 +145,9 @@ class HedgeRole:
     # Per lineage, or two accounts trading in turn drop each other's every
     # time and the carry never accumulates at all.
     _carry: dict = field(default_factory=dict)
+    #: The hedge symbol's spread as last read, per symbol -- see
+    #: `bracket_push`. Not persisted: a restart re-reads it once.
+    _push: dict = field(default_factory=dict)
     #: Each entry is (carry, basis): what `lots_per_prop_lot` was when the carry was accumulated. The carry
     #: is denominated in hedge lots, and hedge lots scale with K -- so when K
     #: is re-frozen (a new stage, a corrected fee, a new lineage) the dust left
@@ -153,9 +157,44 @@ class HedgeRole:
     # ------------------------------------------------------------------ #
     # Brackets
 
-    def _brackets(self, prop_sl, prop_tp, prop_side: Side):
+    def _brackets(self, prop_sl, prop_tp, prop_side: Side, symbol=None,
+                  fresh: bool = False):
         return mirror_for(prop_sl, prop_tp, prop_side, getattr(
-            self.mandate, "mirror_bracket_buffer_pct", 0.0))
+            self.mandate, "mirror_bracket_buffer_pct", 0.0),
+            self.bracket_push(symbol, fresh=fresh))
+
+    def bracket_push(self, symbol, *, fresh: bool = False) -> float:
+        """How far past the prop's brackets the mirror's sit, in PRICE.
+
+        **MEASURED IN THE HEDGE SYMBOL'S OWN SPREADS, NOT IN PERCENT.** The
+        race the push prevents is one spread wide -- the two legs fire on
+        opposite sides of it -- plus whatever the two brokers' quotes differ
+        by. 0.01% of price is two spreads on gold and about one on GBPJPY,
+        i.e. no protection there at all. `mirror_bracket_spreads` spreads is
+        right on every symbol with nothing tuned per instrument; the percent
+        stays as the floor (`mirrored_brackets`).
+
+        A push that is right costs nothing on average: on a prop win the
+        hedge runs on past the prop's exit and that run-on is booked apart
+        (`runon_pnl`); on a prop loss the hedge banks its target `push -
+        spread - gap` early, which is the margin and nothing more.
+
+        **REMEMBERED PER SYMBOL** so the sweep wants the same brackets the
+        open asked for. A new hedge (`fresh`) re-reads the spread; the sweep
+        uses what was last read, or reads it once after a restart.
+        """
+        spreads = float(getattr(self.mandate, "mirror_bracket_spreads", 0.0)
+                        or 0.0)
+        if not symbol or spreads <= 0:
+            return 0.0
+        if fresh or symbol not in self._push:
+            try:
+                bid, ask = self.session.tick(symbol)
+                if ask and bid and ask > bid:
+                    self._push[symbol] = (float(ask) - float(bid))
+            except Exception as exc:
+                log.debug("no spread for %s: %s", symbol, exc)
+        return spreads * self._push.get(symbol, 0.0)
 
     # ------------------------------------------------------------------ #
     # Event handling
@@ -417,7 +456,8 @@ class HedgeRole:
                         f"this a hard no"))]
 
         hedge_side = ev.side.opposite
-        h_sl, h_tp = self._brackets(ev.sl, ev.tp, ev.side)
+        h_sl, h_tp = self._brackets(ev.sl, ev.tp, ev.side, hedge_symbol,
+                                    fresh=True)
 
         # **A PROP TRADE WITH NO STOP IS A HEDGE WITH NO BRACKETS, AND THAT
         # WAS NEVER ONCE SAID OUT LOUD.** The comment above `stop_points`
@@ -840,7 +880,8 @@ class HedgeRole:
         if not pair or pair.hedge_ticket is None or pair.state not in ("open", "pending"):
             return []
 
-        h_sl, h_tp = self._brackets(ev.sl, ev.tp, pair.prop_side)
+        h_sl, h_tp = self._brackets(ev.sl, ev.tp, pair.prop_side,
+                                    pair.symbol)
         resting = self._leg_is_resting(pair)
         # Only a resting order has a price to move. `ev.price` is set on every
         # modification of a PENDING order and never on a position's, so this is
@@ -1016,6 +1057,20 @@ class HedgeRole:
             # The host treats a missing `mirror_price` as "no run-on", which
             # is the old accounting and the right answer when nothing runs on.
             log.debug("no mirror price for %s: %s", pair.prop_ticket, exc)
+        # **THE MIRROR'S RESULT IN MONEY, FROM THE BROKER.** The host used to
+        # turn `mirror_price` into money with a contract size of 100 and no
+        # currency conversion -- right for gold, and on GBPJPY it booked a
+        # 736 USD mirror as 119.04. The open position's own `profit` is the
+        # broker's figure at this price, in the account currency, for any
+        # symbol. Same basis as `closed_pnl` (commission and swap excluded).
+        mirror_pnl = None
+        try:
+            for p in self.session.positions(pair.symbol):
+                if p.ticket == pair.hedge_ticket:
+                    mirror_pnl = float(p.profit)
+                    break
+        except Exception as exc:
+            log.debug("no mirror profit for %s: %s", pair.prop_ticket, exc)
         return [Action(
             "ran_on", pair.prop_ticket, severity="info",
             detail=(f"prop leg closed; the mirror is left on its brackets "
@@ -1024,7 +1079,8 @@ class HedgeRole:
                         prop_ticket=pair.prop_ticket,
                         lineage_id=pair.lineage_id or self.mandate.lineage_id,
                         symbol=pair.symbol,
-                        extra={"mirror_price": px}))]
+                        extra={"mirror_price": px,
+                               "mirror_pnl": mirror_pnl}))]
 
     def _to_step(self, symbol: str, lots: float) -> float:
         """A volume the broker will accept, rounded DOWN to its own step.
@@ -1892,9 +1948,12 @@ class PairGuard:
         if leg is None:
             return []
 
+        push_for = getattr(self.role, "bracket_push", None)
         want_sl, want_tp = mirror_for(pair.prop_sl, pair.prop_tp,
                                       pair.prop_side,
-                                      self.bracket_buffer_pct)
+                                      self.bracket_buffer_pct,
+                                      push_for(pair.symbol) if push_for
+                                      else 0.0)
         want_price = pair.prop_entry if is_order else None
 
         # **COMPARE AGAINST THE PRICE WE ASKED FOR, NOT THE PROP BROKER'S.**

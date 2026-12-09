@@ -4082,3 +4082,25 @@ details.al-raw dd { margin: 0; font-variant-numeric: tabular-nums; }
 @media (max-width: 640px) {
     input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px !important; }
 }
+
+/* ---- Factory → Portfolio: every open account on one table ------------- */
+.pf-table { font-size:.85rem; }
+.pf-table th, .pf-table td { padding:.6rem .8rem; white-space:nowrap; }
+.pf-table .ft-groups th { font-weight:600; color:var(--ink-soft); }
+.pf-table .ft-edge { border-inline-start:1px solid var(--ov-10); }
+.pf-table .good { color:var(--good); }
+.pf-table .bad  { color:var(--bad); }
+.pf-table .warn { color:var(--warn); }
+.pfo-row { cursor:pointer; }
+.pfo-row:hover td, .pfo-row:focus-visible td { background: color-mix(in srgb, var(--ov-10) 60%, transparent); }
+.pfo-row.pfo-good td:first-child { box-shadow: inset 3px 0 0 var(--good); }
+.pfo-row.pfo-bad td  { background: color-mix(in srgb, var(--bad) 8%, transparent); }
+.pfo-row.pfo-bad td:first-child  { box-shadow: inset 3px 0 0 var(--bad); }
+.pfo-row.pfo-warn td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.pfo-pill { display:inline-block; padding:.1rem .5rem; border-radius:999px; font-size:.72rem;
+    font-weight:600; letter-spacing:.03em; text-transform:uppercase;
+    border:1px solid var(--ov-10); color:var(--ink-soft); }
+.pfo-pill.good { color:var(--good); border-color: color-mix(in srgb, var(--good) 45%, transparent); }
+.pfo-pill.bad  { color:var(--bad);  border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.pfo-pill.warn { color:var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.pfo-total td { border-top:1px solid var(--ov-10); font-weight:600; }

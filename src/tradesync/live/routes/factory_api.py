@@ -218,6 +218,13 @@ def state(account_id: int | None = None):
         return factory.state(conn, focus=account_id)
 
 
+@router.get("/factory/portfolio", dependencies=[DASHBOARD])
+def portfolio():
+    """Every open account and the factory's totals -- the Portfolio tab."""
+    with get_db() as conn:
+        return factory.portfolio(conn)
+
+
 @router.get("/factory/journey", dependencies=[DASHBOARD])
 def journey(limit: int = 40):
     """Every attempt, every stage inside it, and the bankroll walk.

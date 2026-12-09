@@ -1878,6 +1878,36 @@ def _akey(conn: sqlite3.Connection, base: str, account_id) -> str:
     return mine if live.get(base) not in (None, account_id) else base
 
 
+def _split_runon(row, pnl: float, ev: dict) -> tuple[float, float]:
+    """`(mirror_pnl, runon_pnl)` for a closing hedge.
+
+    **MONEY COMES FROM THE BROKER, NEVER FROM A CONTRACT SIZE WE GUESSED.**
+    This used to be `(mirror_exit - entry) x lots x 100` -- gold's contract
+    size, in the quote currency. On GBPJPY that booked a 736 USD mirror as
+    119.04 and the other 617 as "run-on", which fed K's arithmetic a hedge
+    that had barely paid. In order of preference:
+
+    1. `mirror_pnl`, the open position's own profit when the prop leg
+       closed, reported by the agent -- any symbol, any currency.
+    2. The realised result scaled by price: the broker's own money per unit
+       of price on THIS position, from its close price. Needs the close.
+    3. Neither: the whole result is the mirror (runon 0), which is the
+       accounting from before run-on existed and is never off by a currency.
+    """
+    if row is None or row["mirror_exit"] is None:
+        return pnl, 0.0
+    if row["mirror_pnl"] is not None:
+        mirror = float(row["mirror_pnl"])
+        return mirror, pnl - mirror
+    entry, close = row["hedge_entry"], ev.get("close_price")
+    if entry and close:
+        moved = float(close) - float(entry)
+        if abs(moved) > 1e-9:
+            mirror = pnl * (float(row["mirror_exit"]) - float(entry)) / moved
+            return mirror, pnl - mirror
+    return pnl, 0.0
+
+
 def _pair_account(conn: sqlite3.Connection, ticket) -> int | None:
     """Which lineage a prop ticket belongs to. **The only path allowed to
     look a pair up by ticket alone** (multi-hedge Phase 0, plan 3.1).
@@ -2253,11 +2283,13 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
         # A missing price leaves `mirror_exit` NULL, and NULL means "the whole
         # result was the mirror" -- the old behaviour, and the right answer
         # whenever nothing ran on. COALESCE so a replay cannot move the line.
+        extra = ev.get("extra") or {}
         conn.execute("""UPDATE hedge_position
-                           SET mirror_exit=COALESCE(mirror_exit, ?)
+                           SET mirror_exit=COALESCE(mirror_exit, ?),
+                               mirror_pnl=COALESCE(mirror_pnl, ?)
                          WHERE prop_ticket=? AND account_id IS ?""",
-                     ((ev.get("extra") or {}).get("mirror_price"), ticket,
-                      account_id))
+                     (extra.get("mirror_price"), extra.get("mirror_pnl"),
+                      ticket, account_id))
 
     elif kind == "PROP_CLOSED" and ticket:
         conn.execute("UPDATE hedge_position "
@@ -2487,17 +2519,10 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
         # is booked beside it where it can be read on its own.
         mirror_pnl, runon = pnl, 0.0
         split_row = conn.execute(
-            "SELECT hedge_entry, mirror_exit, lots, hedge_side "
+            "SELECT hedge_entry, mirror_exit, mirror_pnl, lots, hedge_side "
             "  FROM hedge_position WHERE prop_ticket=? AND account_id IS ?",
             (ticket, pair_owner)).fetchone()
-        if (split_row is not None and split_row["mirror_exit"] is not None
-                and split_row["hedge_entry"] and split_row["lots"]):
-            contract = float((ev.get("extra") or {}).get("contract_size")
-                             or 100.0)
-            way = -1.0 if str(split_row["hedge_side"] or "").lower() == "sell"                 else 1.0
-            mirror_pnl = (float(split_row["mirror_exit"])
-                          - float(split_row["hedge_entry"])) * way                 * float(split_row["lots"]) * contract
-            runon = pnl - mirror_pnl
+        mirror_pnl, runon = _split_runon(split_row, pnl, ev)
         conn.execute("""UPDATE hedge_position SET state='closed', closed_at=?,
                             hedge_exit=?, realised_pnl=?, exec_cost=?, note=?,
                             runon_pnl=?
@@ -7634,6 +7659,371 @@ def _hedge_fact(conn: sqlite3.Connection, name: str):
         return None
 
 
+def lineage_card(conn: sqlite3.Connection, account, led, pol: dict) -> dict:
+    """The full card for ONE lineage -- what `state()` calls `lineage`.
+
+    Lifted out of `state()` so the Portfolio tab draws every account from
+    the SAME figures the Now card shows for one. Two derivations of
+    "recovered if it fails now" would be two answers to one question.
+    """
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (account["firm_id"],)).fetchone()
+    p = hedger.stage_params(conn, firm, account["phase"])
+    # Fleet-wide, not per ledger: friction is a property of the broker and
+    # the strategy, so the measured shortfall below is read from the one
+    # place that holds it. See `hedger.Friction`.
+    fr = hedger.Friction.load(conn)
+    start = float(account["starting_balance"] or 0)
+    # THE SAME MARK THE FLEET TABLE USES. This read `equity` alone, so an
+    # account with a closed loss and an open winner was reported nearer
+    # its starting balance than it had any right to be -- and
+    # `recovered_if_it_fails_now`, the one figure the design is checked
+    # against, was computed from the gap. See `fleet.the_mark`.
+    equity = float(account["equity"] or account["balance"] or start)
+    mark = fleet.the_mark(float(account["balance"] or start), equity)
+    drawdown_points = ((start - mark) / start * 100.0) if start else 0.0
+    k = float(led["k_per_percent"]) if led else 0.0
+    sunk = float(led["sunk_cost"]) if led else 0.0
+    # The part of it with no row of its own. The edit dialog pre-fills
+    # from this, so a correction starts from what is actually stored.
+    carried = float(led["carried_in"] or 0.0) if led else 0.0
+    # **THE SAME FAIL LINE EVERYWHERE** (`fleet.fail_line`): on a
+    # trailing firm the line has moved up with the peak, so the fall still
+    # to come is shorter than the static max-loss less the drawdown -- and
+    # this card's distance, its FAILED status and the hedge still to come
+    # all disagreed with the switcher cards and Fleet that read it.
+    line_row = conn.execute(fleet.ACCOUNT_WITH_LINE + " WHERE a.account_id=?",
+                            (account["account_id"],)).fetchone() or account
+    line_price, _ = fleet.fail_line(line_row, firm, account["phase"],
+                                    float(p.mll_points))
+    remaining = (max(0.0, (mark - line_price) / start * 100.0) if start
+                 else max(0.0, p.mll_points - drawdown_points))
+    # NET OF WHAT THE COVER COSTS TO RUN. K is grossed up by the friction
+    # allowance precisely so that `K x MLL x (1 - phi)` comes to the sunk
+    # cost -- so quoting `K x remaining` GROSS overstates the recovery by
+    # exactly the allowance that was added to make it true. The card whose
+    # own hint reads "the number the whole design is about -- should read
+    # ~0" was showing +32.95 on an untouched lineage.
+    to_come = k * remaining * (1.0 - max(0.0, fr.shortfall))
+
+    # **AND THE MONEY THE HEDGE HAS ALREADY MADE ON THE WAY DOWN.**
+    #
+    # `K x remaining` prices the fall that has NOT happened yet. On its
+    # own it answers "what is still to come", and the card is titled
+    # "recovered if it fails now" -- which is the whole fall, the part
+    # already travelled included. Every point the account has already
+    # given up has been paid for by a hedge that settled, and that money
+    # is sitting in `stage_hedge_pnl`.
+    #
+    # **WHAT IT LOOKED LIKE.** Account 35 on 4 Nov 2026, 8.99% down
+    # against a 9% line, with three settled round turns worth 1,146.76
+    # banked against a sunk cost of 1,167.88 -- the design working
+    # exactly as drawn. The card read:
+    #
+    #     RECOVERED IF IT FAILS NOW    32.44
+    #     NET IF IT FAILS NOW      -1,135.44   "should read ~0"
+    #
+    # It was quoting the last 0.25% of the fall and silently discarding
+    # the first 8.75%. The closer a lineage came to failing -- the one
+    # moment this card exists for -- the worse it lied, and it read ~0
+    # only on an untouched account, where both terms are nearly their
+    # whole selves. **A card that is only right when nothing has
+    # happened is not a check on the model, it is a restatement of how K
+    # was sized.** Both prior tests of this figure ran on fresh
+    # lineages, which is why neither saw it.
+    #
+    # NET OF WHAT WAS ACTUALLY PAID TO EARN IT. `stage_hedge_pnl` is
+    # gross: `observe_hedge_result` accumulates the position's realised
+    # P&L and the commission separately, and `_hedge_account_row` books
+    # the float the same way, `realised_pnl - exec_cost`. The friction
+    # allowance `phi` is the MODELLED cost and belongs only on the
+    # modelled leg; the travelled leg carries its real bill instead, so
+    # the two are never charged to the same dollar twice.
+    banked = (float(led["stage_hedge_pnl"] or 0.0)
+              - float(led["friction_accrued"] or 0.0)) if led else 0.0
+
+    # Once, into a name: the payload reads it twice now and
+    # `payout_plan` walks the ledger, so calling it twice would be two
+    # queries and two chances to disagree with itself.
+    plan = hedger.payout_plan(conn, int(account["account_id"]), pol)
+
+    # **AND WHAT IS OPEN RIGHT NOW, WHICH IS NEITHER OF THE ABOVE.**
+    #
+    # `drawdown_points` is measured on `fleet.the_mark`, which takes the
+    # WORSE of balance and equity -- so an open prop position in loss has
+    # already shrunk `remaining` and already moved this card. Its mirror's
+    # offsetting gain, though, is in no closed pair and no ledger: it is
+    # unrealised. Leaving it out makes the card dip exactly when a hedged
+    # position is running against the prop account, which is the state in
+    # which the hedge is doing its job.
+    #
+    # Taken from the float's own equity-minus-balance, and ONLY when this
+    # host's ledger says every open hedge belongs to this lineage. The
+    # float carries nothing but factory hedges by design, but "by design"
+    # is not a measurement, and attributing a stranger's open position to
+    # this lineage's recovery would be this card lying in the other
+    # direction.
+    unrealised = 0.0
+    try:
+        others = conn.execute(
+            "SELECT COUNT(*) n FROM hedge_position "
+            " WHERE state IN ('pending','open','closing','held') "
+            "   AND account_id <> ?", (account["account_id"],)
+        ).fetchone()["n"]
+        mine = conn.execute(
+            "SELECT COUNT(*) n FROM hedge_position "
+            " WHERE state IN ('pending','open','closing','held') "
+            "   AND account_id = ?", (account["account_id"],)
+        ).fetchone()["n"]
+        # **THE AGENT CAN SPLIT WHAT THIS HOST CANNOT.** It holds the
+        # ticket-to-lineage mapping and asks the terminal what each
+        # open mirror is worth, so with two lineages open the share is
+        # MEASURED rather than apportioned. Preferred over the float's
+        # equity-minus-balance whenever it is reported, because that
+        # figure is the whole float and cannot be divided here.
+        #
+        # Without it, `mine and not others` meant that under
+        # multi-hedge -- the entire point of this build -- NEITHER
+        # lineage was credited: RECOVERED read 0.00 with the hedge
+        # sitting on most of a 1% fall, and NET IF IT FAILS read the
+        # full fee. Correct caution, wrong answer.
+        reported = _hedge_fact(conn, "pair_float_by_lineage")
+        key = str(account["account_id"])
+        if isinstance(reported, dict) and key in reported:
+            unrealised = float(reported[key] or 0.0)
+        elif mine and not others:
+            # The older path, still right when one lineage is open and
+            # the agent is too old to report the split.
+            hrow = active_hedge_account(conn)
+            if hrow is not None:
+                hacct = _hedge_account_row(conn, hrow)
+                eq, bal = hacct.get("equity"), hacct.get("balance")
+                if eq is not None and bal is not None:
+                    unrealised = float(eq) - float(bal)
+    except Exception:
+        unrealised = 0.0          # a card must never break the payload
+
+    # **RECOVERED IS THE WHOLE FALL, NOT THE REMAINDER OF IT**, and
+    # that is `banked` plus `to_come`. Attempt two at this card moved
+    # `banked` out to the other side of the minus sign instead -- so
+    # RECOVERED would have read `K x to_max_loss`, the figure an
+    # operator computes in their head (98.29 x 12.487% = 1,188 on
+    # account 2) and the one they asked for. It is a true number and it
+    # is the wrong denominator to divide by.
+    #
+    # Measured on account 35, 4 Nov, 8.99% down against a 9% line: the
+    # hedge had already banked 1,146.76 of a 1,167.88 stake. Against
+    # `sunk` that reads 1,161.26 / 1,167.88 = **99.4% covered**. Against
+    # a stake netted of what the hedge has returned it reads 14.50 /
+    # 21.12 = **68.7%** -- the same net to the cent, and a percentage
+    # that is pure noise, because the denominator has collapsed to
+    # nothing and one more cent of bleed divides by zero. A card has to
+    # hold up at the moment it matters, and that moment is the one where
+    # the account is about to die.
+    #
+    # So the arithmetic stays and the READING is fixed instead: the
+    # gross figure is printed on the card in its own right, next to the
+    # net one, because the operator's mental sum deserves to be on the
+    # screen rather than contradicted by it.
+    recovered_now = banked + unrealised + to_come
+    # What was actually PAID, which is not the same as what has been sunk:
+    # sunk also carries the friction each passed stage really cost. The edit
+    # dialog corrects the price, so it has to show the price.
+    fee_paid = float(conn.execute(
+        "SELECT COALESCE(SUM(ABS(amount)),0) AS paid FROM cash_flow "
+        "WHERE account_id=? AND kind='eval_fee'",
+        (account["account_id"],)).fetchone()["paid"])
+    header = {
+        "account_id": account["account_id"], "firm_id": account["firm_id"],
+        "label": account["label"], "stage": account["phase"],
+        "status": account["status"],
+        # **WHY NOTHING IS BEING ROUTED TO IT**, which no other figure
+        # on this card can say. A held-back account and a quiet one
+        # look identical. Matched against `safety.REFUSAL_LOCK_REASON`
+        # and `TARGET_LOCK_REASON` rather than substring-searched, so
+        # the opposite meanings -- a fault and a win -- stay apart.
+        "routing_lock_reason": account["routing_lock_reason"],
+        "broker_login": account["broker_login"],
+        "broker_server": account["broker_server"],
+        "fee_paid": fee_paid,
+        "starting_balance": start,
+        "balance": float(account["balance"] or 0), "equity": equity,
+        "drawdown_pct": drawdown_points,
+        # **THE DISTANCE TO THE TARGET THE ACCOUNT IS ACTUALLY HELD TO.**
+        # `p.target_points` is the FIRM's number -- `funded_lock_pct`,
+        # the same 5% for every funded lineage whatever it cost to get
+        # there. What a funded account in this factory is working toward
+        # is its own payout target: the climb at which taking the payout
+        # clears the lineage, tracked off its own sunk cost by
+        # `refresh_payout_target`, and the figure the payout button books
+        # against.
+        #
+        # Measured on this box: account 2 was up 2.487% against a 2.31%
+        # payout target -- it had passed -- and this field read 2.513%,
+        # because 5.0 - 2.487 is what the firm's lock says. So
+        # `hitTarget` stayed false, the card never said TARGET REACHED,
+        # and `next_step` never glowed the payout button. **The operator
+        # cleared the bar in the morning and the page did not mention
+        # it.** Of everything wrong with that pairing this was the
+        # expensive half: the bar being drawn at 50% is a cosmetic lie,
+        # not being told the money is ready to take is a real one.
+        #
+        # Fixed HERE rather than in the renderer, on this file's own
+        # rule: the badge, the glow and the sentence all read this one
+        # field, and a light computed from one column while the sentence
+        # beside it is computed from another is a fault this repository
+        # has shipped more than once.
+        "to_target_pct": max(0.0, _effective_target(plan, p) + drawdown_points),
+        "to_max_loss_pct": remaining,
+        "sunk_cost": sunk, "carried_in": carried, "k_per_percent": k,
+        # NO `hedge_per_trade`, `risk_pct_points`, `rr` OR
+        # `trades_to_fail`. All four were computed from a trades-to-fail
+        # divisor the trader does not trade to, and the first of them was
+        # the one on the card: "Hedge/Trade 215.10" on a lineage whose
+        # next trade, at 4%, was worth 286.80 of cover. K IS the per-trade
+        # answer -- it is dollars per percentage point of prop drawdown,
+        # so a trade's cover is K times that trade's own size.
+        "target_pct": p.target_points, "max_loss_pct": p.mll_points,
+        # **WHAT THE PAYOUT HAS TO COVER, AND WHAT IT LEAVES.** Derived
+        # live and never stored, so the suggestion cannot drift from the
+        # ledger it is computed off. A projection before the funded stage
+        # -- it books the open stage the way `close_stage` would -- and
+        # exact once funded. See `hedger.payout_plan`.
+        "payout": plan,
+        "recovered_if_it_fails_now": recovered_now,
+        # **THE GROSS GAIN ON THE FALL THAT IS LEFT**, which is the sum
+        # an operator does in their head off the two figures already on
+        # the card -- K times the distance to the line. It is NOT the
+        # recovery (that is this plus what the stage has already banked,
+        # which while the prop climbs is negative) and it is NOT the
+        # denominator, for the reason above. It is printed because a
+        # number the reader can derive and cannot find is a number they
+        # assume the page got wrong.
+        "gain_on_remaining_fall": round(to_come, 2),
+        # THE THREE LEGS, because a figure nobody can take apart is a
+        # figure nobody argues with -- and this one was wrong for months
+        # while being quoted to the cent.
+        "recovered_banked": banked,
+        "recovered_unrealised": unrealised,
+        "recovered_to_come": to_come,
+        # The number the whole design is about. It should read ~0.
+        "net_if_it_fails_now": recovered_now - sunk,
+        # **WHAT THE CHAIN IS STILL DOWN, TODAY.** `_lineage_net`
+        # negated: fee + carried_in + every exec cost, less everything
+        # the hedge returned and every payout already banked. The
+        # payout dialog subtracts the figure being banked from this
+        # one, so the operator sees -- before pressing -- whether the
+        # payout squares the lineage or leaves it short. It is the same
+        # expression `outstanding_carry` sums over, so the dialog and
+        # the carry cannot disagree about what is owed.
+        "owed_now": round(max(0.0, -_lineage_net(
+            conn, int(account["account_id"]))), 2),
+        "friction_allowance": float(led["friction_allowance"]) if led else 0.0,
+        "friction_accrued": float(led["friction_accrued"]) if led else 0.0,
+        "lambda_exec": float(led["lambda_exec"]) if led else 0.0,
+        "lambda_basis": float(led["lambda_basis"]) if led else 0.0,
+        # THE TWO LAMBDAS ARE A PARTS LIST AND THIS IS THE BILL. The
+        # fraction of what K promised that settled stages have actually
+        # failed to return -- every cost there is, including the exit
+        # spread and the slippage neither lambda can see. It is what the
+        # allowance is built from once there is any stage history, so it
+        # belongs next to them. See `hedger.Friction.observe_stage_result`.
+        "shortfall": round(fr.shortfall, 6),
+        "shortfall_samples": fr.shortfall_samples,
+        "hedge_ratio": float(led["hedge_ratio"]) if led else pol["hedge_ratio"],
+        "mandate_version": int(led["mandate_version"]) if led else 0,
+        "revoked": bool(led["revoked"]) if led else False,
+        "stage_trades": int(led["stage_trades"]) if led else 0,
+        "stage_hedge_pnl": float(led["stage_hedge_pnl"]) if led else 0.0,
+    }
+    return header
+
+
+def portfolio(conn: sqlite3.Connection) -> dict:
+    """Every open account on one table, with the factory's totals under it.
+
+    **THE SAME CARD, ONCE PER ACCOUNT.** Each row is `lineage_card` and
+    `daily_room` -- exactly what the Now tab draws for the account in focus --
+    plus a count of its trades and hedges, so the table and the card can
+    never disagree about an account. Its own endpoint rather than a key on
+    `/factory/state`: that is polled every few seconds and this is N cards.
+    """
+    pol = hedger.policy(conn)
+    rows = []
+    for account_id in hedger.open_lineages(conn):
+        a = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                         (account_id,)).fetchone()
+        led = hedger.read_ledger(conn, account_id)
+        if a is None or led is None:
+            continue
+        card = lineage_card(conn, a, led, pol)
+        day = daily_room(conn, a, pol, led) or {}
+        t = conn.execute(
+            """SELECT COUNT(*) n,
+                      SUM(state='refused') refused,
+                      SUM(state='closed' AND hedge_ticket IS NOT NULL) hedged,
+                      SUM(state IN ('open','pending')) open_n,
+                      COALESCE(SUM(CASE WHEN state='closed' THEN
+                          realised_pnl - COALESCE(runon_pnl, 0) END), 0) mirror,
+                      COALESCE(SUM(CASE WHEN state='closed' THEN
+                          COALESCE(runon_pnl, 0) END), 0) runon,
+                      COALESCE(SUM(exec_cost), 0) cost
+                 FROM hedge_position WHERE account_id=?""",
+            (account_id,)).fetchone()
+        start = float(a["starting_balance"] or 0.0)
+        bal = float(a["balance"] or start)
+        eq = float(a["equity"] or bal)
+        w = _where_it_stands(conn, a, conn.execute(
+            "SELECT * FROM firm WHERE firm_id=?", (a["firm_id"],)).fetchone())
+        rows.append({
+            "account_id": account_id,
+            "login": ("" if _login_is_unset(a["broker_login"])
+                      else str(a["broker_login"])),
+            "firm_id": a["firm_id"], "stage": a["phase"],
+            "ended": w["ended"],
+            "lock": a["routing_lock_reason"] or "",
+            "risk_pct": float(_col_or(a, "risk_pct", 0.0) or 0.0),
+            "start": start, "balance": bal, "equity": eq,
+            "pnl": round(bal - start, 2),
+            "pnl_pct": round((bal - start) / start * 100.0, 3) if start else 0.0,
+            "target_pct": card.get("target_pct"),
+            "to_target_pct": card.get("to_target_pct"),
+            "max_loss_pct": card.get("max_loss_pct"),
+            "to_fail_pct": card.get("to_max_loss_pct"),
+            "daily_status": day.get("status"),
+            "daily_used": day.get("used_share"),
+            "daily_worst_pct": day.get("worst_pct"),
+            "trades": int(t["n"] or 0), "hedged": int(t["hedged"] or 0),
+            "refused": int(t["refused"] or 0), "open": int(t["open_n"] or 0),
+            "hedge_pnl": round(float(t["mirror"] or 0.0), 2),
+            "runon_pnl": round(float(t["runon"] or 0.0), 2),
+            "hedge_cost": round(float(t["cost"] or 0.0), 2),
+            "k": card.get("k_per_percent"),
+            "fee": card.get("fee_paid"),
+            "sunk": card.get("sunk_cost"),
+            "recovered": card.get("recovered_if_it_fails_now"),
+            "net_if_fails": card.get("net_if_it_fails_now"),
+        })
+
+    def total(key):
+        return round(sum(float(r.get(key) or 0.0) for r in rows), 2)
+
+    return {
+        "rows": rows,
+        "totals": {
+            "accounts": len(rows),
+            "passed": sum(r["ended"] == "won" for r in rows),
+            "failed": sum(r["ended"] == "lost" for r in rows),
+            "held": sum(bool(r["lock"]) for r in rows),
+            **{k: int(total(k)) for k in ("trades", "hedged", "refused")},
+            **{k: total(k) for k in ("pnl", "hedge_pnl", "runon_pnl", "hedge_cost",
+                                     "fee", "sunk", "recovered",
+                                     "net_if_fails")},
+        },
+        "bankroll": _factory_bankroll(conn),
+    }
+
+
 def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
     """Everything the Factory tab draws.
 
@@ -7662,278 +8052,8 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
     led = hedger.read_ledger(conn, account["account_id"]) if account else None
     pol = hedger.policy(conn)
 
-    header = None
-    if account is not None:
-        firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
-                            (account["firm_id"],)).fetchone()
-        p = hedger.stage_params(conn, firm, account["phase"])
-        # Fleet-wide, not per ledger: friction is a property of the broker and
-        # the strategy, so the measured shortfall below is read from the one
-        # place that holds it. See `hedger.Friction`.
-        fr = hedger.Friction.load(conn)
-        start = float(account["starting_balance"] or 0)
-        # THE SAME MARK THE FLEET TABLE USES. This read `equity` alone, so an
-        # account with a closed loss and an open winner was reported nearer
-        # its starting balance than it had any right to be -- and
-        # `recovered_if_it_fails_now`, the one figure the design is checked
-        # against, was computed from the gap. See `fleet.the_mark`.
-        equity = float(account["equity"] or account["balance"] or start)
-        mark = fleet.the_mark(float(account["balance"] or start), equity)
-        drawdown_points = ((start - mark) / start * 100.0) if start else 0.0
-        k = float(led["k_per_percent"]) if led else 0.0
-        sunk = float(led["sunk_cost"]) if led else 0.0
-        # The part of it with no row of its own. The edit dialog pre-fills
-        # from this, so a correction starts from what is actually stored.
-        carried = float(led["carried_in"] or 0.0) if led else 0.0
-        # **THE SAME FAIL LINE EVERYWHERE** (`fleet.fail_line`): on a
-        # trailing firm the line has moved up with the peak, so the fall still
-        # to come is shorter than the static max-loss less the drawdown -- and
-        # this card's distance, its FAILED status and the hedge still to come
-        # all disagreed with the switcher cards and Fleet that read it.
-        line_row = conn.execute(fleet.ACCOUNT_WITH_LINE + " WHERE a.account_id=?",
-                                (account["account_id"],)).fetchone() or account
-        line_price, _ = fleet.fail_line(line_row, firm, account["phase"],
-                                        float(p.mll_points))
-        remaining = (max(0.0, (mark - line_price) / start * 100.0) if start
-                     else max(0.0, p.mll_points - drawdown_points))
-        # NET OF WHAT THE COVER COSTS TO RUN. K is grossed up by the friction
-        # allowance precisely so that `K x MLL x (1 - phi)` comes to the sunk
-        # cost -- so quoting `K x remaining` GROSS overstates the recovery by
-        # exactly the allowance that was added to make it true. The card whose
-        # own hint reads "the number the whole design is about -- should read
-        # ~0" was showing +32.95 on an untouched lineage.
-        to_come = k * remaining * (1.0 - max(0.0, fr.shortfall))
-
-        # **AND THE MONEY THE HEDGE HAS ALREADY MADE ON THE WAY DOWN.**
-        #
-        # `K x remaining` prices the fall that has NOT happened yet. On its
-        # own it answers "what is still to come", and the card is titled
-        # "recovered if it fails now" -- which is the whole fall, the part
-        # already travelled included. Every point the account has already
-        # given up has been paid for by a hedge that settled, and that money
-        # is sitting in `stage_hedge_pnl`.
-        #
-        # **WHAT IT LOOKED LIKE.** Account 35 on 4 Nov 2026, 8.99% down
-        # against a 9% line, with three settled round turns worth 1,146.76
-        # banked against a sunk cost of 1,167.88 -- the design working
-        # exactly as drawn. The card read:
-        #
-        #     RECOVERED IF IT FAILS NOW    32.44
-        #     NET IF IT FAILS NOW      -1,135.44   "should read ~0"
-        #
-        # It was quoting the last 0.25% of the fall and silently discarding
-        # the first 8.75%. The closer a lineage came to failing -- the one
-        # moment this card exists for -- the worse it lied, and it read ~0
-        # only on an untouched account, where both terms are nearly their
-        # whole selves. **A card that is only right when nothing has
-        # happened is not a check on the model, it is a restatement of how K
-        # was sized.** Both prior tests of this figure ran on fresh
-        # lineages, which is why neither saw it.
-        #
-        # NET OF WHAT WAS ACTUALLY PAID TO EARN IT. `stage_hedge_pnl` is
-        # gross: `observe_hedge_result` accumulates the position's realised
-        # P&L and the commission separately, and `_hedge_account_row` books
-        # the float the same way, `realised_pnl - exec_cost`. The friction
-        # allowance `phi` is the MODELLED cost and belongs only on the
-        # modelled leg; the travelled leg carries its real bill instead, so
-        # the two are never charged to the same dollar twice.
-        banked = (float(led["stage_hedge_pnl"] or 0.0)
-                  - float(led["friction_accrued"] or 0.0)) if led else 0.0
-
-        # Once, into a name: the payload reads it twice now and
-        # `payout_plan` walks the ledger, so calling it twice would be two
-        # queries and two chances to disagree with itself.
-        plan = hedger.payout_plan(conn, int(account["account_id"]), pol)
-
-        # **AND WHAT IS OPEN RIGHT NOW, WHICH IS NEITHER OF THE ABOVE.**
-        #
-        # `drawdown_points` is measured on `fleet.the_mark`, which takes the
-        # WORSE of balance and equity -- so an open prop position in loss has
-        # already shrunk `remaining` and already moved this card. Its mirror's
-        # offsetting gain, though, is in no closed pair and no ledger: it is
-        # unrealised. Leaving it out makes the card dip exactly when a hedged
-        # position is running against the prop account, which is the state in
-        # which the hedge is doing its job.
-        #
-        # Taken from the float's own equity-minus-balance, and ONLY when this
-        # host's ledger says every open hedge belongs to this lineage. The
-        # float carries nothing but factory hedges by design, but "by design"
-        # is not a measurement, and attributing a stranger's open position to
-        # this lineage's recovery would be this card lying in the other
-        # direction.
-        unrealised = 0.0
-        try:
-            others = conn.execute(
-                "SELECT COUNT(*) n FROM hedge_position "
-                " WHERE state IN ('pending','open','closing','held') "
-                "   AND account_id <> ?", (account["account_id"],)
-            ).fetchone()["n"]
-            mine = conn.execute(
-                "SELECT COUNT(*) n FROM hedge_position "
-                " WHERE state IN ('pending','open','closing','held') "
-                "   AND account_id = ?", (account["account_id"],)
-            ).fetchone()["n"]
-            # **THE AGENT CAN SPLIT WHAT THIS HOST CANNOT.** It holds the
-            # ticket-to-lineage mapping and asks the terminal what each
-            # open mirror is worth, so with two lineages open the share is
-            # MEASURED rather than apportioned. Preferred over the float's
-            # equity-minus-balance whenever it is reported, because that
-            # figure is the whole float and cannot be divided here.
-            #
-            # Without it, `mine and not others` meant that under
-            # multi-hedge -- the entire point of this build -- NEITHER
-            # lineage was credited: RECOVERED read 0.00 with the hedge
-            # sitting on most of a 1% fall, and NET IF IT FAILS read the
-            # full fee. Correct caution, wrong answer.
-            reported = _hedge_fact(conn, "pair_float_by_lineage")
-            key = str(account["account_id"])
-            if isinstance(reported, dict) and key in reported:
-                unrealised = float(reported[key] or 0.0)
-            elif mine and not others:
-                # The older path, still right when one lineage is open and
-                # the agent is too old to report the split.
-                hrow = active_hedge_account(conn)
-                if hrow is not None:
-                    hacct = _hedge_account_row(conn, hrow)
-                    eq, bal = hacct.get("equity"), hacct.get("balance")
-                    if eq is not None and bal is not None:
-                        unrealised = float(eq) - float(bal)
-        except Exception:
-            unrealised = 0.0          # a card must never break the payload
-
-        # **RECOVERED IS THE WHOLE FALL, NOT THE REMAINDER OF IT**, and
-        # that is `banked` plus `to_come`. Attempt two at this card moved
-        # `banked` out to the other side of the minus sign instead -- so
-        # RECOVERED would have read `K x to_max_loss`, the figure an
-        # operator computes in their head (98.29 x 12.487% = 1,188 on
-        # account 2) and the one they asked for. It is a true number and it
-        # is the wrong denominator to divide by.
-        #
-        # Measured on account 35, 4 Nov, 8.99% down against a 9% line: the
-        # hedge had already banked 1,146.76 of a 1,167.88 stake. Against
-        # `sunk` that reads 1,161.26 / 1,167.88 = **99.4% covered**. Against
-        # a stake netted of what the hedge has returned it reads 14.50 /
-        # 21.12 = **68.7%** -- the same net to the cent, and a percentage
-        # that is pure noise, because the denominator has collapsed to
-        # nothing and one more cent of bleed divides by zero. A card has to
-        # hold up at the moment it matters, and that moment is the one where
-        # the account is about to die.
-        #
-        # So the arithmetic stays and the READING is fixed instead: the
-        # gross figure is printed on the card in its own right, next to the
-        # net one, because the operator's mental sum deserves to be on the
-        # screen rather than contradicted by it.
-        recovered_now = banked + unrealised + to_come
-        # What was actually PAID, which is not the same as what has been sunk:
-        # sunk also carries the friction each passed stage really cost. The edit
-        # dialog corrects the price, so it has to show the price.
-        fee_paid = float(conn.execute(
-            "SELECT COALESCE(SUM(ABS(amount)),0) AS paid FROM cash_flow "
-            "WHERE account_id=? AND kind='eval_fee'",
-            (account["account_id"],)).fetchone()["paid"])
-        header = {
-            "account_id": account["account_id"], "firm_id": account["firm_id"],
-            "label": account["label"], "stage": account["phase"],
-            "status": account["status"],
-            # **WHY NOTHING IS BEING ROUTED TO IT**, which no other figure
-            # on this card can say. A held-back account and a quiet one
-            # look identical. Matched against `safety.REFUSAL_LOCK_REASON`
-            # and `TARGET_LOCK_REASON` rather than substring-searched, so
-            # the opposite meanings -- a fault and a win -- stay apart.
-            "routing_lock_reason": account["routing_lock_reason"],
-            "broker_login": account["broker_login"],
-            "broker_server": account["broker_server"],
-            "fee_paid": fee_paid,
-            "starting_balance": start,
-            "balance": float(account["balance"] or 0), "equity": equity,
-            "drawdown_pct": drawdown_points,
-            # **THE DISTANCE TO THE TARGET THE ACCOUNT IS ACTUALLY HELD TO.**
-            # `p.target_points` is the FIRM's number -- `funded_lock_pct`,
-            # the same 5% for every funded lineage whatever it cost to get
-            # there. What a funded account in this factory is working toward
-            # is its own payout target: the climb at which taking the payout
-            # clears the lineage, tracked off its own sunk cost by
-            # `refresh_payout_target`, and the figure the payout button books
-            # against.
-            #
-            # Measured on this box: account 2 was up 2.487% against a 2.31%
-            # payout target -- it had passed -- and this field read 2.513%,
-            # because 5.0 - 2.487 is what the firm's lock says. So
-            # `hitTarget` stayed false, the card never said TARGET REACHED,
-            # and `next_step` never glowed the payout button. **The operator
-            # cleared the bar in the morning and the page did not mention
-            # it.** Of everything wrong with that pairing this was the
-            # expensive half: the bar being drawn at 50% is a cosmetic lie,
-            # not being told the money is ready to take is a real one.
-            #
-            # Fixed HERE rather than in the renderer, on this file's own
-            # rule: the badge, the glow and the sentence all read this one
-            # field, and a light computed from one column while the sentence
-            # beside it is computed from another is a fault this repository
-            # has shipped more than once.
-            "to_target_pct": max(0.0, _effective_target(plan, p) + drawdown_points),
-            "to_max_loss_pct": remaining,
-            "sunk_cost": sunk, "carried_in": carried, "k_per_percent": k,
-            # NO `hedge_per_trade`, `risk_pct_points`, `rr` OR
-            # `trades_to_fail`. All four were computed from a trades-to-fail
-            # divisor the trader does not trade to, and the first of them was
-            # the one on the card: "Hedge/Trade 215.10" on a lineage whose
-            # next trade, at 4%, was worth 286.80 of cover. K IS the per-trade
-            # answer -- it is dollars per percentage point of prop drawdown,
-            # so a trade's cover is K times that trade's own size.
-            "target_pct": p.target_points, "max_loss_pct": p.mll_points,
-            # **WHAT THE PAYOUT HAS TO COVER, AND WHAT IT LEAVES.** Derived
-            # live and never stored, so the suggestion cannot drift from the
-            # ledger it is computed off. A projection before the funded stage
-            # -- it books the open stage the way `close_stage` would -- and
-            # exact once funded. See `hedger.payout_plan`.
-            "payout": plan,
-            "recovered_if_it_fails_now": recovered_now,
-            # **THE GROSS GAIN ON THE FALL THAT IS LEFT**, which is the sum
-            # an operator does in their head off the two figures already on
-            # the card -- K times the distance to the line. It is NOT the
-            # recovery (that is this plus what the stage has already banked,
-            # which while the prop climbs is negative) and it is NOT the
-            # denominator, for the reason above. It is printed because a
-            # number the reader can derive and cannot find is a number they
-            # assume the page got wrong.
-            "gain_on_remaining_fall": round(to_come, 2),
-            # THE THREE LEGS, because a figure nobody can take apart is a
-            # figure nobody argues with -- and this one was wrong for months
-            # while being quoted to the cent.
-            "recovered_banked": banked,
-            "recovered_unrealised": unrealised,
-            "recovered_to_come": to_come,
-            # The number the whole design is about. It should read ~0.
-            "net_if_it_fails_now": recovered_now - sunk,
-            # **WHAT THE CHAIN IS STILL DOWN, TODAY.** `_lineage_net`
-            # negated: fee + carried_in + every exec cost, less everything
-            # the hedge returned and every payout already banked. The
-            # payout dialog subtracts the figure being banked from this
-            # one, so the operator sees -- before pressing -- whether the
-            # payout squares the lineage or leaves it short. It is the same
-            # expression `outstanding_carry` sums over, so the dialog and
-            # the carry cannot disagree about what is owed.
-            "owed_now": round(max(0.0, -_lineage_net(
-                conn, int(account["account_id"]))), 2),
-            "friction_allowance": float(led["friction_allowance"]) if led else 0.0,
-            "friction_accrued": float(led["friction_accrued"]) if led else 0.0,
-            "lambda_exec": float(led["lambda_exec"]) if led else 0.0,
-            "lambda_basis": float(led["lambda_basis"]) if led else 0.0,
-            # THE TWO LAMBDAS ARE A PARTS LIST AND THIS IS THE BILL. The
-            # fraction of what K promised that settled stages have actually
-            # failed to return -- every cost there is, including the exit
-            # spread and the slippage neither lambda can see. It is what the
-            # allowance is built from once there is any stage history, so it
-            # belongs next to them. See `hedger.Friction.observe_stage_result`.
-            "shortfall": round(fr.shortfall, 6),
-            "shortfall_samples": fr.shortfall_samples,
-            "hedge_ratio": float(led["hedge_ratio"]) if led else pol["hedge_ratio"],
-            "mandate_version": int(led["mandate_version"]) if led else 0,
-            "revoked": bool(led["revoked"]) if led else False,
-            "stage_trades": int(led["stage_trades"]) if led else 0,
-            "stage_hedge_pnl": float(led["stage_hedge_pnl"]) if led else 0.0,
-        }
+    header = (lineage_card(conn, account, led, pol)
+              if account is not None else None)
 
     q = ",".join("?" * len(LIVE_STATES))
     pairs = [dict(r) for r in conn.execute(

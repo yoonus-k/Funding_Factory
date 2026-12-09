@@ -1156,5 +1156,21 @@
   "Cost per trade, % of stop (until measured)": "تكلفة الصفقة، % من الوقف (حتى تُقاس)",
   "Margin leverage (until reported)": "رافعة الهامش (حتى يُبلَّغ عنها)",
   "used only until the hedge agent reports the account's own leverage, which then wins.": "تُستخدم فقط حتى يبلّغ وكيل التحوط عن رافعة الحساب نفسه، والتي تُعتمد بعدها.",
-  "spread, slippage and commission. Used only until this box has measured 20 round turns; after that the measured figure (Economics → Measured live) is used.": "السبريد والانزلاق والعمولة. تُستخدم فقط حتى يقيس هذا الخادم 20 صفقة كاملة؛ بعدها يُستخدم الرقم المقاس (الاقتصاديات ← المقاس مباشرة)."
+  "spread, slippage and commission. Used only until this box has measured 20 round turns; after that the measured figure (Economics → Measured live) is used.": "السبريد والانزلاق والعمولة. تُستخدم فقط حتى يقيس هذا الخادم 20 صفقة كاملة؛ بعدها يُستخدم الرقم المقاس (الاقتصاديات ← المقاس مباشرة).",
+  ", so it is right on gold, GBPJPY and NASDAQ alike with nothing to tune per symbol. The race is one spread wide plus the two brokers' quote gap, so": "، فيكون صحيحًا على الذهب وGBPJPY وناسداك على حد سواء دون أي ضبط لكل رمز. السباق بعرض فارق سعري واحد زائد فجوة الأسعار بين الوسيطين، لذا",
+  "Cover": "التغطية",
+  "Push the mirror's brackets out by at least %": "إبعاد أوامر المرآة بنسبة لا تقل عن %",
+  "Push the mirror's brackets out by spreads": "إبعاد أوامر المرآة بعدد من الفوارق السعرية",
+  "Today's loss against the firm's daily limit": "خسارة اليوم مقابل الحد اليومي للشركة",
+  "What the hedge returns if the account fails now": "ما يعيده التحوط إذا فشل الحساب الآن",
+  "What the mirrors made or lost while mirroring. What a hedge did after its prop trade closed is in the tooltip.": "ما ربحته المرايا أو خسرته أثناء المحاكاة. ما فعله التحوط بعد إغلاق صفقة الحساب يظهر في التلميح.",
+  "at target": "عند الهدف",
+  "covers both. The percent above is the": "تغطي الاثنين. النسبة أعلاه هي",
+  "hedge symbol's own live spread": "الفارق السعري الحي لرمز التحوط نفسه",
+  "one row per open account · click a row to open it on Now": "صف لكل حساب مفتوح · انقر على صف لفتحه في الآن",
+  "the push in the": "الإبعاد بوحدة",
+  "to line": "إلى الخط",
+  "trades · hedged · refused": "صفقات · محوطة · مرفوضة",
+  "🗂 Accounts": "🗂 الحسابات",
+  "🗂 Portfolio": "🗂 المحفظة"
 }

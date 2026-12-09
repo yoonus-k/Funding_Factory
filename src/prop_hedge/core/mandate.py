@@ -143,6 +143,9 @@ class Mandate:
     #: out at the ask -- so the hedge is always closed first, by the broker,
     #: before the agent has seen anything. See `sizing.mirrored_brackets`.
     mirror_bracket_buffer_pct: float = 0.01
+    #: The push in the hedge symbol's own live spreads; the percent above is
+    #: its floor. 0 = percent only (an older host sends nothing, so 0).
+    mirror_bracket_spreads: float = 0.0
     #: Whether the mirror is unwound when the prop leg closes. Off by default.
     hedge_closes_with_prop: bool = False
     #: At or below this many PROP lots a trade is a day-count trade: tagged,
@@ -227,6 +230,8 @@ class Mandate:
             on_basis_blowout=str(d.get("on_basis_blowout", "alert")),
             mirror_bracket_buffer_pct=float(
                 d.get("mirror_bracket_buffer_pct", 0.01)),
+            mirror_bracket_spreads=float(
+                d.get("mirror_bracket_spreads", 0.0) or 0.0),
             hedge_closes_with_prop=bool(d.get("hedge_closes_with_prop", False)),
             token_trade_max_lots=float(d.get("token_trade_max_lots", 0.02)),
             dynamic_k=bool(d.get("dynamic_k", False)),
@@ -254,6 +259,7 @@ class Mandate:
             "deadman_seconds": self.deadman_seconds,
             "on_basis_blowout": self.on_basis_blowout,
             "mirror_bracket_buffer_pct": self.mirror_bracket_buffer_pct,
+            "mirror_bracket_spreads": self.mirror_bracket_spreads,
             "hedge_closes_with_prop": self.hedge_closes_with_prop,
             "token_trade_max_lots": self.token_trade_max_lots,
             "dynamic_k": self.dynamic_k,

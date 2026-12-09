@@ -6271,6 +6271,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 pairs.length ? '' : t('No open pairs — a prop trade and its mirror appear here while they are open.');
 
             maybeRenderTrades();
+            maybeRenderPortfolio();
 
             // -- friction: what the cover costs to run -------------------------
             /* **EIGHT CARDS THAT WERE TWO SUBJECTS.** The friction allowance
@@ -6916,7 +6917,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         // holding it falls back to 'now' rather than to a blank tab, which
         // is the rule `showSub` exists to apply.
         // 'float' and 'rules' folded into Hedge and the Now cards.
-        const FACTORY_SUBS = ['now', 'routing', 'hedge',
+        const FACTORY_SUBS = ['now', 'portfolio', 'routing', 'hedge',
                                'journey', 'trades', 'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
@@ -6931,6 +6932,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (picked === 'hedge' || picked === 'economics') maybeRenderHedge(true);
                 if (picked === 'log') maybeRenderLog(true);
                 if (picked === 'trades') maybeRenderTrades(true);
+                if (picked === 'portfolio') maybeRenderPortfolio(true);
             });
             // The old key, kept writing so a browser mid-upgrade is not thrown
             // back to Now once. Read below, in the boot.
@@ -7626,6 +7628,101 @@ reset ${reset.accounts} account(s) to eval1 and `
                  <button class="btn small" data-step="1"${to >= d.total ? ' disabled' : ''}>older ›</button>
                  <span>showing ${from}–${to} of ${d.total}, newest first${hid ? ` · hidden: ${hid}` : ''}</span>`;
         }
+
+        // ---- Portfolio: every open account on one table ------------------
+        let pfAt = 0, pfSeq = 0;
+        const PF_STATE = {
+            won: ['target reached', 'good'], lost: ['past the line', 'bad'],
+        };
+        function pfState(r) {
+            if (r.ended && PF_STATE[r.ended]) return PF_STATE[r.ended];
+            if (r.lock) return ['held', 'warn'];
+            if (r.open) return [`${r.open} open`, 'good'];
+            return ['trading', ''];
+        }
+        const pfPct = (v, cls) => v == null ? FT_DASH
+            : `<span class="${cls || ''}">${fNum(v, 2)}%</span>`;
+        function pfRow(r) {
+            const [word, tone] = pfState(r);
+            const day = r.daily_status === 'breached'
+                ? `<span class="bad" title="worst point ${fNum(r.daily_worst_pct, 2)}% down today">LOST</span>`
+                : r.daily_used == null ? FT_DASH
+                : `<span class="${r.daily_used >= 0.7 ? 'bad' : r.daily_used >= 0.5 ? 'warn' : ''}">${
+                    Math.round(r.daily_used * 100)}%</span>`;
+            const trades = `${r.trades} <span class="hint">· ${r.hedged} · </span>`
+                + `<span class="${r.refused ? 'bad' : 'hint'}">${r.refused}</span>`;
+            const hedge = `<span title="${r.runon_pnl ? 'after the prop closed: '
+                + fNum(r.runon_pnl, 2) : 'nothing ran on'}">${ftMoney(r.hedge_pnl)}</span>`;
+            return `<tr class="pfo-row pfo-${tone || 'plain'}" data-id="${r.account_id}" tabindex="0">
+                <td><b>#${r.account_id}</b> <span class="hint">${escapeHtml(r.login || '')}</span></td>
+                <td>${escapeHtml(r.stage || '')}</td>
+                <td><span class="pfo-pill ${tone}" title="${escapeHtml(r.lock || '')}">${word}</span></td>
+                <td class="num ft-edge">${fNum(r.balance, 2)}</td>
+                <td class="num">${ftMoney(r.pnl)} <span class="hint">${fNum(r.pnl_pct, 2)}%</span></td>
+                <td class="num">${pfPct(r.to_target_pct, r.to_target_pct === 0 ? 'good' : '')}</td>
+                <td class="num">${pfPct(r.to_fail_pct, r.to_fail_pct === 0 ? 'bad'
+                    : r.to_fail_pct < 2 ? 'warn' : '')}</td>
+                <td class="num">${day}</td>
+                <td class="num ft-edge">${pfPct(r.risk_pct)}</td>
+                <td class="num">${trades}</td>
+                <td class="num">${hedge}</td>
+                <td class="num ft-edge">${fNum(r.sunk, 2)}</td>
+                <td class="num">${fNum(r.recovered, 2)}</td>
+                <td class="num">${ftMoney(r.net_if_fails)}</td>
+            </tr>`;
+        }
+        function pfDraw(d) {
+            const t = d.totals, b = d.bankroll || {};
+            document.getElementById('pf-stats').innerHTML =
+                ftCard('Accounts', statRow(stat(t.accounts, 'open'),
+                        stat(t.passed, 'at target', t.passed ? 'good' : ''),
+                        stat(t.failed, 'past the line', t.failed ? 'bad' : ''),
+                        stat(t.held, 'held', t.held ? 'warn' : '')),
+                     `${t.trades} trades · ${t.hedged} hedged · ${t.refused} refused`)
+                + ftCard('Prop P&amp;L', ftMoney(t.pnl), 'every account since its start')
+                + ftCard('Hedge P&amp;L', ftMoney(t.hedge_pnl),
+                     `while mirroring · ${fNum(t.runon_pnl, 2)} after the prop closed`)
+                + ftCard('Net if every account fails', ftMoney(t.net_if_fails),
+                     `${fNum(t.recovered, 2)} recovered against ${fNum(t.sunk, 2)} sunk`)
+                + ftCard('Bankroll', ftMoney(b.net),
+                     `${fNum(b.in_hedge_accounts, 2)} in the hedge float · ${fNum(b.fees_paid, 2)} fees`);
+            document.getElementById('pf-rows').innerHTML = d.rows.length
+                ? d.rows.map(pfRow).join('')
+                : '<tr><td colspan="14" class="hint">no open accounts</td></tr>';
+            document.getElementById('pf-foot').innerHTML = d.rows.length
+                ? `<tr class="pfo-total"><td colspan="4"><b>Total</b> <span class="hint">${t.accounts} accounts</span></td>
+                    <td class="num">${ftMoney(t.pnl)}</td><td colspan="4"></td>
+                    <td class="num">${t.trades} <span class="hint">· ${t.hedged} · ${t.refused}</span></td>
+                    <td class="num">${ftMoney(t.hedge_pnl)}</td>
+                    <td class="num ft-edge">${fNum(t.sunk, 2)}</td>
+                    <td class="num">${fNum(t.recovered, 2)}</td>
+                    <td class="num">${ftMoney(t.net_if_fails)}</td></tr>` : '';
+        }
+        async function renderPortfolio() {
+            const mine = ++pfSeq;
+            pfAt = Date.now();
+            try {
+                const d = await getJSON('/factory/portfolio');
+                if (mine === pfSeq) pfDraw(d);
+            } catch (e) {
+                console.error('portfolio failed:', e);
+                if (mine === pfSeq) document.getElementById('pf-rows').innerHTML =
+                    '<tr><td colspan="14" class="bad">could not load the portfolio</td></tr>';
+            }
+        }
+        function maybeRenderPortfolio(force) {
+            if (factorySub !== 'portfolio') return;
+            if (force || Date.now() - pfAt > 8000) renderPortfolio();
+        }
+        // A row opens that account on Now, where its buttons are.
+        function pfOpen(e) {
+            const tr = e.target.closest('.pfo-row');
+            if (!tr || (e.type === 'keydown' && e.key !== 'Enter')) return;
+            showFactorySub('now');
+            focusLineage(Number(tr.dataset.id));
+        }
+        document.getElementById('pf-rows').addEventListener('click', pfOpen);
+        document.getElementById('pf-rows').addEventListener('keydown', pfOpen);
 
         async function renderTrades() {
             const mine = ++ftSeq;
@@ -10128,6 +10225,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                 !!pol.hedge_closes_with_prop;
             document.getElementById('fp-bracketbuf').value =
                 pol.mirror_bracket_buffer_pct ?? 0.01;
+            document.getElementById('fp-bracketspreads').value =
+                pol.mirror_bracket_spreads ?? 2;
             document.getElementById('fp-tokenlots').value =
                 pol.token_trade_max_lots ?? 0.02;
             await drawNewsChecklists(pol);
@@ -10184,6 +10283,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                 document.getElementById('fp-closewith').checked;
             body.mirror_bracket_buffer_pct =
                 Number(document.getElementById('fp-bracketbuf').value || 0);
+            body.mirror_bracket_spreads =
+                Number(document.getElementById('fp-bracketspreads').value || 0);
             body.token_trade_max_lots =
                 Number(document.getElementById('fp-tokenlots').value || 0);
             body.hedge_news_impacts = JSON.stringify(ticked('fp-newsimpacts'));

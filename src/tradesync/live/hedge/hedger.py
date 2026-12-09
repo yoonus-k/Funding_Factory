@@ -99,6 +99,12 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # at the ask -- so the hedge's stop is always reached first. See the v42
     # migration for the pair that demonstrated it.
     "mirror_bracket_buffer_pct": 0.01,
+    # **THE PUSH, IN THE HEDGE SYMBOL'S OWN SPREADS.** The race is one spread
+    # wide (the legs fire on opposite sides of it) plus the brokers' quote
+    # gap, so 2.0 is one spread for the race and one for the gap -- on any
+    # symbol, with nothing to tune per instrument. The percent above is the
+    # floor. 0 turns this off and the percent alone applies.
+    "mirror_bracket_spreads": 2.0,
     # Whether the mirror is unwound with the prop leg or left on its own
     # brackets. Off: a mirror that is not unwound can still reach its
     # take-profit if price turns back, and the loss if it does not is already
@@ -1654,6 +1660,7 @@ def mandate(conn: sqlite3.Connection,
         # the same prices they fire on opposite sides of the spread and the
         # hedge always stops out first; see the v42 migration. Percent of price.
         "mirror_bracket_buffer_pct": float(pol["mirror_bracket_buffer_pct"]),
+        "mirror_bracket_spreads": float(pol["mirror_bracket_spreads"]),
         # Whether the mirror is unwound with the prop leg or left on its own
         # brackets. Off by default: the operator chose to let it run.
         "hedge_closes_with_prop": bool(pol["hedge_closes_with_prop"]),

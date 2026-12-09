@@ -4717,7 +4717,8 @@ def test_the_float_is_measured_against_what_it_carries():
     check("the mandate carries the capacity ceiling", m["capacity_lots"], 0.72)
     check("...and what to do about it", m["capacity_action"], "warn")
     check("...alongside the policy ceiling, unchanged",
-          m["max_hedge_lots"], 6.0)
+          m["max_hedge_lots"],
+          float(hedger.POLICY_DEFAULTS["max_hedge_lots"]))
 
     # THE ROW. Only when the book is past it -- a fourth permanent line in
     # the margin tile is a line nobody reads, and `covers` already carries
