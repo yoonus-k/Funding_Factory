@@ -230,11 +230,15 @@ def test_an_untagged_deposit_is_the_factorys_when_there_is_no_ladder(c):
     assert f._factory_bankroll(c)["deposited"] == 8000
 
 
-def test_risk_past_the_daily_limit_is_warned(c):
+def test_risk_past_the_daily_limit_is_a_status_pill(c):
+    """It is a pill on the hedge gate, not a line on the payout card."""
     from tradesync.live.hedge import rules
     c.execute("UPDATE firm SET daily_loss_pct=2.5 WHERE firm_id='wb'")
     c.execute("UPDATE prop_account SET risk_pct=5 WHERE account_id=3")
-    w = rules.account_rules(c, 3)["warnings"]
-    assert any("daily limit" in x for x in w)
-    c.execute("UPDATE prop_account SET risk_pct=1 WHERE account_id=3")
     assert not any("daily limit" in x for x in rules.account_rules(c, 3)["warnings"])
+    acct = c.execute("SELECT * FROM prop_account WHERE account_id=3").fetchone()
+    rows = []
+    factory._trading_rows(c, lambda *a, **k: rows.append((a, k)), {}, {},
+                          acct, venue=False)
+    risk = [r for r in rows if r[0][0] == "risk_size"]
+    assert risk and risk[0][1].get("warn")

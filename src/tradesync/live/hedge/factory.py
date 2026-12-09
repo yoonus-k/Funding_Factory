@@ -6684,6 +6684,7 @@ GATE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("news", "news", ("news", "news_feed")),
     ("venue", "venue", ("venue", "spread")),
     ("daily", "daily loss", ("daily_loss", "max_loss_room")),
+    ("risk", "risk", ("risk_size",)),
     ("agents", "agents", ("prop_agent", "hedge_agent", "prop_terminal",
                           "hedge_terminal", "hedge_can_trade", "clock")),
     ("mandate", "mandate", ("mandate", "mandate lineage", "max_loss")),
@@ -6835,6 +6836,30 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict,
                       "heartbeat", warn=True, value=short)
             else:
                 check("daily_loss", "daily loss", True, why, "", value=short)
+
+        # -- the size of one trade against the lines it can cross ------------
+        #
+        # K is sized so a fall to the MAX-LOSS line returns the fee. One loss
+        # bigger than the daily limit fails the account at the daily line
+        # first, short of max loss, so the hedge returns only that share of
+        # the fee. 9 Dec: 5% risk against a 2.5% daily limit -- half the fee.
+        frow = conn.execute("SELECT daily_loss_pct FROM firm WHERE firm_id=?",
+                            (account["firm_id"],)).fetchone()
+        risk = float(_col_or(account, "risk_pct", 0.0) or 0.0)
+        daily = float((frow["daily_loss_pct"] if frow else 0.0) or 0.0)
+        if risk > 0:
+            if daily > 0 and risk >= daily - 1e-9:
+                check("risk_size", "risk", True,
+                      f"one loss at {risk:g}% risk breaks the firm's {daily:g}% "
+                      f"daily limit before the max-loss line, so the hedge "
+                      f"returns only part of the fee",
+                      f"keep risk per trade under {daily:g}%", warn=True,
+                      value=f"{risk:g}% > {daily:g}% day")
+            else:
+                check("risk_size", "risk", True,
+                      f"{risk:g}% per trade"
+                      + (f", inside the {daily:g}% daily limit" if daily else ""),
+                      "", value=f"{risk:g}%")
 
         # -- and the line the whole model is sized against -------------------
         #
