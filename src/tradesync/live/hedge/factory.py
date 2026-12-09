@@ -1070,6 +1070,7 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
         conn.execute("UPDATE hedge_ledger SET retired_at=?, updated_at=? "
                      "WHERE account_id=? AND retired_at IS NULL",
                      (now(), now(), account_id))
+        _clear_ended_account_alerts(conn, int(account_id))
         net = _lineage_net(conn, int(account_id))
         # **A FROZEN K DOES NOT RETURN THE WHOLE SUNK, AND THIS USED TO DROP
         # THE REMAINDER ON THE FLOOR.** K is struck on the sunk cost at the
@@ -1421,6 +1422,7 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     conn.execute("UPDATE hedge_ledger SET retired_at=?, updated_at=? "
                  "WHERE account_id=? AND retired_at IS NULL",
                  (stamp, stamp, account_id))
+    _clear_ended_account_alerts(conn, int(account_id))
 
     net_result = _lineage_net(conn, int(account_id))
 
@@ -1882,6 +1884,26 @@ def _akey(conn: sqlite3.Connection, base: str, account_id) -> str:
     if mine in live:
         return mine
     return mine if live.get(base) not in (None, account_id) else base
+
+
+# What a prop account's alerts say about its LIVE state -- a day lost, the
+# fail line crossed, a refused or run-on hedge. All of it ends with the
+# account. Deliberately not here: anything about mirrors still open after it
+# ended (`lineage_cover_settling`, `hedge_naked`), which outlives it.
+ENDED_ACCOUNT_ALERTS = ("hedge_daily_breach", "factory_breach",
+                        "hedge_refused", "hedge_ran_on")
+
+
+def _clear_ended_account_alerts(conn: sqlite3.Connection,
+                                account_id: int) -> int:
+    """**AN ALERT DOES NOT OUTLIVE ITS CONDITION.** Account 5 was settled on
+    9 Dec and its daily-breach alert stayed open, critical, about a day on an
+    account that no longer trades."""
+    q = ",".join("?" * len(ENDED_ACCOUNT_ALERTS))
+    return conn.execute(
+        f"UPDATE alert SET cleared_at=? WHERE account_id=? "
+        f"AND cleared_at IS NULL AND kind IN ({q})",
+        (now(), account_id, *ENDED_ACCOUNT_ALERTS)).rowcount
 
 
 def _split_runon(row, pnl: float, ev: dict) -> tuple[float, float]:

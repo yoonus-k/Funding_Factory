@@ -299,3 +299,15 @@ def test_a_pass_with_a_refused_hedge_books_what_it_cost(c):
     c.execute("UPDATE hedge_ledger SET stage_hedge_pnl=-650 WHERE account_id=2")
     assert hedger.close_stage(c, 2, outcome="passed")["booked_pass_cost"] \
         == pytest.approx(max(600 * climb, 650))
+
+
+def test_a_settled_account_takes_its_state_alerts_with_it(c):
+    """9 Dec: #5 was settled and its daily-breach alert stayed critical."""
+    safety.raise_alert(c, "hedge_daily_breach", "critical", "day lost",
+                       "hedge_daily_breach:3:x", account_id=3)
+    safety.raise_alert(c, "lineage_cover_settling", "warn", "mirrors open",
+                       "lineage_cover_settling:3", account_id=3)
+    assert factory._clear_ended_account_alerts(c, 3) == 1
+    open_kinds = {r[0] for r in c.execute(
+        "SELECT kind FROM alert WHERE account_id=3 AND cleared_at IS NULL")}
+    assert open_kinds == {"lineage_cover_settling"}
