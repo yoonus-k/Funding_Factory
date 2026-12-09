@@ -354,5 +354,9 @@ def _pairs(s: str) -> dict[str, str]:
     for part in s.split(","):
         if ":" in part:
             k, v = part.split(":", 1)
-            out[k.strip().strip("'\"")] = v.strip().strip("'\"")
+            k, v = k.strip().strip("'\""), v.strip().strip("'\"")
+            # Half a pair is no pair: ":XAUUSDm" mapped the EMPTY name, so
+            # every real symbol read as unmapped and every fill was refused.
+            if k and v:
+                out[k] = v
     return out

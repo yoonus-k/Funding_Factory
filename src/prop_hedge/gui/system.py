@@ -1047,7 +1047,10 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
         # independent switches, not the whole arming.
         f"execute: {str(execute).lower()}\n"
         f"require_confirm: {str(confirm).lower()}\n"
-        f"symbol_map: {prop_sym}:{hedge_sym}\n"
+        # A blank prop symbol (watch everything) has no name to map FROM,
+        # and ":XAUUSDm" mapped the empty string -- every fill refused. Leave
+        # the map to the control host's Factory policy, which replaces it.
+        f"symbol_map: {prop_sym + ':' + hedge_sym if prop_sym else ''}\n"
         + _terminal_block("h", v, keep_h, "PH_HEDGE_PASSWORD"), encoding="utf-8")
 
 

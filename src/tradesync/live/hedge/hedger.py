@@ -734,7 +734,8 @@ def symbol_map(pol: dict) -> dict[str, str]:
     for part in raw.split(","):
         if ":" in part:
             a, b = part.split(":", 1)
-            out[a.strip()] = b.strip()
+            if a.strip() and b.strip():
+                out[a.strip()] = b.strip()
     return out
 
 

@@ -3665,9 +3665,12 @@
 .cons-line .cons-score b { font-size: 1.05rem; color: var(--ink-strong); }
 .cons-line .cons-score b.good { color: var(--good); }
 .cons-line .cons-score b.bad { color: var(--bad); }
-.cons-plot { position: relative; height: 34px; }
-.cons-bars { position: absolute; inset: 0; display: grid;
-    grid-template-columns: repeat(var(--n, 1), minmax(0, 1fr)); gap: 3px; }
+.cons-plot { position: relative; height: 30px; }
+/* Slim columns from the left, like a timeline, never stretched across the
+   card: a few days drawn as wide slabs looked like a progress bar. */
+.cons-bars { position: absolute; inset: 0; display: grid; justify-content: start;
+    grid-template-columns: repeat(var(--n, 1), minmax(0, 14px)); gap: 3px; }
+.cons-zero { position: absolute; inset-inline: 0; border-top: 1px solid var(--ov-10); }
 .cons-bars .cc { position: relative; }
 .cons-bars .cc:hover { background: var(--ov-04); }
 .cons-bars .cb { position: absolute; left: 50%; transform: translateX(-50%);

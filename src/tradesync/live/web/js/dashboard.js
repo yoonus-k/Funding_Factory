@@ -5678,6 +5678,11 @@ reset ${reset.accounts} account(s) to eval1 and `
         function consBars(c) {
             const pts = (c && c.series) || [];
             if (!pts.length) return `<p class="hint cons-empty">${t('no closed trades this stage')}</p>`;
+            /* ONE DAY IS NOT A CHART. A single bar is always the tallest, so it
+               drew as a lone full-height block -- red or green -- that read as
+               a broken progress bar. The score beside the heading already says
+               it; the bars appear once there are two days to compare. */
+            if (pts.length < 2) return '';
             const max = Math.max(...pts.map(p => Math.abs(p.net)), 1);
             const pos = pts.some(p => p.net > 0), neg = pts.some(p => p.net < 0);
             const base = pos && neg ? 50 : neg ? 100 : 0;   // where zero sits
@@ -5693,7 +5698,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const line = limAt != null && pos && limAt <= max
                 ? `<i class="cons-limit" style="bottom:${(base + limAt / max * span).toFixed(1)}%"
                     title="${escapeHtml(t('the firm’s limit'))}: ${fNum(limAt)}"></i>` : '';
-            return `<div class="cons-plot"><div class="cons-bars" style="--n:${pts.length}">${bars}</div>${line}</div>`;
+            return `<div class="cons-plot"><i class="cons-zero" style="bottom:${base}%"></i><div class="cons-bars" style="--n:${pts.length}">${bars}</div>${line}</div>`;
         }
 
         /* The lower half of the Payout card: the firm decides whether a
