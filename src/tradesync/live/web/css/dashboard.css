@@ -930,10 +930,13 @@
         /* `auto-fill` and not `auto-fit`: with ten tiles and a 64rem card this
            gives three or four even columns, and an odd last tile keeps its
            width instead of stretching across the whole row. */
-        .gate-tiles { display:grid; gap:.5rem;
-                      grid-template-columns:repeat(auto-fill, minmax(15rem, 1fr)); }
-        .gate-tile { border:1px solid var(--ov-10); border-radius:.5rem;
-                     background:var(--ov-05); padding:.45rem .6rem .5rem; }
+        .gate-tiles { display:grid; gap:.6rem; align-items:start;
+                      grid-template-columns:repeat(auto-fill, minmax(17rem, 1fr)); }
+        /* `align-items:start`: a tile is as tall as what it says. Stretched to
+           the tallest tile in its row, a one-line tile drew as a mostly empty
+           box beside a long one, which is what made the card look unfinished. */
+        .gate-tile { border:1px solid var(--ov-10); border-radius:.55rem;
+                     background:var(--ov-05); padding:.55rem .75rem .6rem; }
         .gate-tile.bad  { border-color:var(--bad); background:var(--accent-red-glow); }
         .gate-tile.warn { border-color:var(--warn-soft); }
         /* A failing tile is pulled out of the grid flow to the front, so the

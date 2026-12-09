@@ -6539,6 +6539,37 @@ reset ${reset.accounts} account(s) to eval1 and `
                         && l.length > gl.length + 1) ? l.slice(gl.length + 1) : l;
             };
 
+            /* ONE ROW PER ANSWER, NOT PER ACCOUNT. Five accounts that say the
+               same thing -- the same value, the same sentence, the same fix --
+               drew five identical paragraphs, and the tile ran the length of
+               the screen to say one thing. Rows whose labels differ only by
+               the trailing account number (#1, room to max loss #3) and agree
+               on everything else fold into one, labelled #1–5. An account
+               that disagrees keeps its own row, so the odd one out stands out. */
+            const fold = rows => {
+                const out = [], at = {};
+                rows.forEach(r => {
+                    const m = /^(.*?)\s*#(\d+)$/.exec(String(r.label || ''));
+                    if (!m) { out.push(r); return; }
+                    const key = [m[1], r.state, r.value, r.detail, r.fix].join('\u0001');
+                    if (key in at) { at[key].ids.push(+m[2]); return; }
+                    at[key] = { ...r, prefix: m[1], ids: [+m[2]] };
+                    out.push(at[key]);
+                });
+                return out.map(r => {
+                    if (!r.ids) return r;
+                    const ids = [...r.ids].sort((a, b) => a - b), parts = [];
+                    for (let i = 0; i < ids.length; ) {
+                        let j = i;
+                        while (j + 1 < ids.length && ids[j + 1] === ids[j] + 1) j++;
+                        parts.push(j > i + 1 ? `#${ids[i]}–${ids[j]}`
+                                   : j > i ? `#${ids[i]}, #${ids[j]}` : `#${ids[i]}`);
+                        i = j + 1;
+                    }
+                    return { ...r, label: (r.prefix ? r.prefix + ' ' : '') + parts.join(', ') };
+                });
+            };
+
             document.getElementById('gate-card').innerHTML =
                 `<div class="gate-card-h">
                    <span class="ss-dot ${GATE_DOT[state] || 'bad'}"></span>
@@ -6549,7 +6580,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                  </div>
                  <div class="gate-tiles">`
                 + groups.map(x => {
-                    const rows = (x.rows && x.rows.length) ? x.rows : [x];
+                    const rows = fold((x.rows && x.rows.length) ? x.rows : [x]);
                     return `<div class="gate-tile ${x.state === 'ok' ? '' : x.state}">
                       <div class="gate-tile-h">
                         <span class="ss-dot ${x.state}"></span>${escapeHtml(x.label)}

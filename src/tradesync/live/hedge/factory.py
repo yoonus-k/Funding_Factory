@@ -6850,10 +6850,9 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict,
         if risk > 0:
             if daily > 0 and risk >= daily - 1e-9:
                 check("risk_size", "risk", True,
-                      f"one loss at {risk:g}% risk breaks the firm's {daily:g}% "
-                      f"daily limit before the max-loss line, so the hedge "
+                      f"one loss fails the daily limit first - the hedge "
                       f"returns only part of the fee",
-                      f"keep risk per trade under {daily:g}%", warn=True,
+                      f"keep risk under {daily:g}%", warn=True,
                       value=f"{risk:g}% > {daily:g}% day")
             else:
                 check("risk_size", "risk", True,
