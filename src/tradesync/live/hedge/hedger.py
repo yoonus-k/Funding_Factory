@@ -186,9 +186,10 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # 30 is a ceiling, not a plan: with the allocator enforcing, what
     # actually limits the count is the float.
     "max_lineages": 30,
-    # Whether the allocator REFUSES or merely watches. ON by default: a
-    # second lineage is refused outright without it, and a limit above 1
-    # with nothing deciding who gets the float is F2.
+    # **RETIRED 9 Dec 2026 -- read by nothing that acts.** The allocator
+    # monitors and never refuses a purchase or holds an account; the
+    # per-trade gate in `fleetroute` decides. Still accepted so a saved
+    # policy and an older caller do not fail; `allocation()` reports it.
     "allocator_enforce": True,
     # I10's excursion half, and it ships at 1.0 -- **the span already IS
     # the excursion**.
@@ -1233,6 +1234,15 @@ def close_stage(conn: sqlite3.Connection, account_id: int, *,
         theoretical = float(led["k_per_percent"]) * climb
         actual = -float(led["stage_hedge_pnl"] or 0.0)
         booked = max(theoretical, actual)
+        # **A REFUSED HEDGE COST NOTHING, SO THE PASS IS BOOKED AT WHAT IT
+        # COST.** The theoretical figure assumes every trade of the stage was
+        # mirrored. With a refusal some of the climb was made naked and the
+        # hedge never paid for it -- booking K x climb anyway charged account
+        # 4 a 600 it never spent (its only trade was refused), doubled its
+        # funded K, and over-hedged it: a blow-up would then pay back MORE
+        # than was sunk, the one direction this must never go.
+        if stage_row is not None and int(stage_row["refusals"] or 0) > 0:
+            booked = max(0.0, actual)
         if theoretical > 0:
             booked = min(booked, theoretical * 3.0)
         sunk += booked

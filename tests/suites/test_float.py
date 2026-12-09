@@ -96,18 +96,15 @@ def legacy_hold(c):
     assert factory.set_policy(c, {"factory_route_mode": "off"}, actor="t")["ok"]
 
 
-def test_the_float_hold_lifts_itself_and_a_refusal_does_not(c):
+def test_a_short_float_holds_nobody_and_a_refusal_still_does(c):
+    """9 Dec: the reservation monitors and never holds an account -- with
+    routing off as well as on. A refused hedge is a different lock and
+    stays until someone lifts it."""
     legacy_hold(c)
     beat(c, 2500.0)
-    factory._check_alloc(c)
-    assert locked(c, 3) == safety.FLOAT_SHORT_LOCK_REASON
-    assert locked(c, 1) is None
-    beat(c, 4000.0)
-    factory._check_alloc(c)
+    out = factory._check_alloc(c)
+    assert out["verdict"] == "over"
     assert locked(c, 3) is None and not row(c, 3)["short"]
-
-    beat(c, 2500.0)
-    factory._check_alloc(c)
     c.execute("UPDATE prop_account SET broker_login='300' WHERE account_id=3")
     factory.ingest(c, [{"kind": "HEDGE_REFUSED", "key": "HEDGE_REFUSED:7",
                         "prop_ticket": 7, "lineage_id": "3",
@@ -138,12 +135,13 @@ def test_a_hold_the_allocator_wrote_in_the_old_words_is_lifted_too(c):
 
 
 def test_a_short_account_is_still_authorised(c):
+    """A short float neither blocks nor revokes: the mandate is whole."""
     legacy_hold(c)
     beat(c, 2500.0)
     factory._check_alloc(c)
     m = next(m for m in hedger.mandates(c)
              if str(m["lineage_id"]) == "3")
-    assert m["blocked"] and not m["revoked"] and m["k_per_percent"] == 600
+    assert not m["blocked"] and not m["revoked"] and m["k_per_percent"] == 600
 
 
 def test_the_calculator_prices_one_trade(c):
@@ -268,3 +266,36 @@ def test_one_accounts_red_row_benches_it_not_the_factory():
     rows[1] = row("daily_loss:3", "daily loss #3", "ok")
     rows[2] = row("margin", "margin", "bad")
     assert factory._gate(rows, pol)["state"] == "blocked"   # shared failure
+
+
+def test_friction_is_charged_as_a_share_of_the_cover(c):
+    """9 Dec: the allowance is stored in % POINTS; 0.9955 of a 5-point cover
+    is a 20% surcharge, and it was charged as 99.55%."""
+    c.execute("UPDATE hedge_ledger SET friction_allowance=0.2, cover_points=2 "
+              "WHERE account_id=3")
+    assert row(c, 3)["friction"] == pytest.approx(0.1)
+    assert row(c, 3)["reservation"] == pytest.approx(600 * 2 * 1.1)
+
+
+def test_a_short_float_does_not_refuse_a_purchase(c):
+    """9 Dec: the reservation monitors. Buying puts nothing on the float;
+    the per-trade gate decides, so the purchase goes through and says so."""
+    beat(c, 500.0)
+    assert factory.allocation(c)["verdict"] == "over"
+    out = factory.open_lineage(c, {"firm_id": "wb", "carried_in": 0}, actor="t")
+    assert out["ok"] and "over-committed" in out["warning"]
+
+
+def test_a_pass_with_a_refused_hedge_books_what_it_cost(c):
+    """9 Dec: account 4's only trade was refused, so its hedge spent 0 --
+    and the pass booked K x climb = 600 into sunk anyway, doubling its
+    funded K. With a refusal, the pass is booked at the real cost."""
+    hedger.bump_stage(c, 3, refusals=1)
+    out = hedger.close_stage(c, 3, outcome="passed")
+    assert out["booked_pass_cost"] == 0.0
+    # Without a refusal nothing changes: at least what K promised.
+    climb = c.execute("SELECT climb_points FROM hedge_ledger "
+                      "WHERE account_id=2").fetchone()[0]
+    c.execute("UPDATE hedge_ledger SET stage_hedge_pnl=-650 WHERE account_id=2")
+    assert hedger.close_stage(c, 2, outcome="passed")["booked_pass_cost"] \
+        == pytest.approx(max(600 * climb, 650))

@@ -255,20 +255,23 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
             f"that setting says otherwise; settle this one, or raise the "
             f"limit once the allocator is enforcing.",
             account_id=(live["account_id"] if live is not None else None))
-    if len(open_now) >= 1 and not pol_now.get("allocator_enforce"):
-        return _refuse(
-            "a second lineage needs the allocator ENFORCING. In shadow it "
-            "records what the float could carry and refuses nothing, so two "
-            "lineages would share a float with nothing deciding between them "
-            "-- which is F2, the one fault in this design with no rollback: "
-            "a margin call closes every hedge at once and every prop position "
-            "goes naked at the same instant.")
+    # **THE RESERVATION MONITORS; IT DOES NOT REFUSE A PURCHASE** (the
+    # operator's decision, 9 Dec 2026). Buying a challenge puts nothing on
+    # the float -- the first trade does -- and every trade is already gated
+    # where it happens: `fleetroute` offers a signal only to an account whose
+    # need fits the free float, logs a `factory_missed` when none does, and
+    # raises `factory_deadlock` with the shortfall. Refusing here as well
+    # only stopped an account being bought while repeating that gate. An
+    # over-committed float is reported with the purchase, and stays on the
+    # gate and the Portfolio tab, rather than blocking it.
     alloc_now = allocation(conn, pol_now)
+    float_warning = None
     if open_now and alloc_now["verdict"] == "over":
-        return _refuse(
-            f"the float is already over-committed: {alloc_now['committed']:,.2f} "
-            f"reserved against {alloc_now['usable_equity']:,.2f} usable. "
-            f"{alloc_now['note']}")
+        float_warning = (
+            f"the float is over-committed: {alloc_now['committed']:,.2f} "
+            f"reserved against {alloc_now['usable_equity']:,.2f} usable, "
+            f"before this account's first trade. Trades that do not fit the "
+            f"free float will be skipped until it is topped up.")
 
     firm_id = body.get("firm_id")
     if not firm_id:
@@ -480,8 +483,11 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                         "climb_points": started["climb_points"],
                         "max_loss_pct": p1.mll_points,
                         "paid_from": "bankroll"})
-    return {"ok": True, "account_id": account_id, "fee": fee,
-            "paid_from": "bankroll", **started}
+    out = {"ok": True, "account_id": account_id, "fee": fee,
+           "paid_from": "bankroll", **started}
+    if float_warning:
+        out["warning"] = float_warning
+    return out
 
 
 def _login_problem(conn: sqlite3.Connection, login: str,
@@ -3121,7 +3127,16 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         # float by +26% on FN Stellar 1-Step and +43% on FTMO 1-Step on
         # its own. The figure is each lineage's OWN measured allowance,
         # never a fleet constant.
-        friction = float(led["friction_allowance"] or 0.0)
+        #
+        # **A SHARE, NOT POINTS.** `friction_allowance` is stored in % POINTS
+        # -- it is subtracted from the cover in K's denominator -- and this
+        # used it as the fraction: 0.9955 points (20% of a 5-point cover)
+        # became a 99.55% surcharge and nearly doubled the reservation. The
+        # share is the allowance over the cover it was taken from, which is
+        # the measured shortfall `payout_plan` already uses.
+        allowance = float(led["friction_allowance"] or 0.0)
+        cover = float(_col_or(led, "cover_points", 0.0) or 0.0)
+        friction = allowance / cover if cover > 0 else 0.0
         reservation = k * span * excursion * (1.0 + friction)
         committed += reservation
         rows.append({
@@ -3264,61 +3279,6 @@ def _alloc_age_seconds(stamp) -> float | None:
         return None
 
 
-def _block_the_overflow(conn: sqlite3.Connection, alloc: dict) -> None:
-    """Phase 2: decide WHICH lineage goes without, and say so loudly.
-
-    **NEWEST FIRST, which is the opposite end from the one served
-    first.** `open_lineages` is ascending because the oldest lineage is
-    closest to a payout and therefore closest to releasing its
-    reservation; so when the float is short, the one to drop is the one
-    that has been running least long and has the least sunk at stake.
-    Dropping the oldest would be abandoning the lineage nearest to paying
-    for all of them.
-
-    Enough are blocked to bring the committed total back inside usable
-    equity, and no more. An over-committed float is not a reason to stop
-    hedging everything -- the lineages that DO fit are still covered.
-
-    **IT MARKS, IT DOES NOT REFUSE THE HEDGE** (decided 3 Dec). The trader
-    places what they place on a terminal this system does not gate, so
-    refusing the mirror would turn "the float may run short" into "this trade
-    is uncovered now". The hedge is placed, the prop account is held from
-    being offered anything new, and the alert says the float needs money.
-    """
-    usable = float(alloc["usable_equity"])
-    running = float(alloc["committed"])
-    blocked = []
-    for r in reversed(alloc["lineages"]):    # newest first
-        if running <= usable:
-            break
-        # Dropping one that holds nothing gives nothing back.
-        if float(r["reservation"]) <= 0:
-            continue
-        blocked.append(int(r["account_id"]))
-        running -= float(r["reservation"])
-    reason = (f"the float is short: {alloc['committed']:,.2f} reserved against "
-              f"{usable:,.2f} usable")
-    fresh = []
-    for account_id in blocked:
-        was = conn.execute("SELECT blocked_at FROM hedge_ledger "
-                           "WHERE account_id=?", (account_id,)).fetchone()
-        if was is not None and not was["blocked_at"]:
-            fresh.append(account_id)
-        conn.execute(
-            "UPDATE hedge_ledger SET blocked_at=COALESCE(blocked_at, ?), "
-            "       blocked_reason=?, updated_at=? WHERE account_id=?",
-            (now(), reason[:200], now(), account_id))
-        safety.lock_account(conn, account_id,
-                            safety.FLOAT_SHORT_LOCK_REASON, actor="allocator")
-    # The set moves as reservations do; one that fits now is let go.
-    _release_blocks(conn, keep=blocked)
-    if fresh:
-        safety.audit(conn, "allocator", "factory.block", "hedge_ledger", None,
-                     after={"blocked": blocked,
-                            "committed": alloc["committed"],
-                            "usable_equity": usable})
-
-
 def _release_blocks(conn: sqlite3.Connection, keep=()) -> None:
     """The float fits again, so the mark and the allocator's OWN hold come off.
 
@@ -3379,23 +3339,24 @@ def _check_alloc(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         return out
     pol = pol or hedger.policy(conn)
     routed = str(pol.get("factory_route_mode") or "off") == "on"
-    if out["enforcing"] and not routed:
-        _block_the_overflow(conn, out)
-    elif routed:
-        # **WITH ROUTING ON, THE GATE DECIDES, PER TRADE** (v54). Holding the
-        # newest lineage on a heartbeat judged the whole CLIMB, not the next
-        # trade, and held the account the routing rule would have skipped --
-        # two different answers to one question. `fleetroute` asks it per
-        # signal now; this stays the alarm for what is already open.
-        _release_blocks(conn)
+    # **THE RESERVATION MONITORS; IT NEVER HOLDS AN ACCOUNT** (operator's
+    # decision, 9 Dec 2026). It used to hold the newest lineage when short
+    # (`allocator_enforce` with routing off). A heartbeat judges the whole
+    # CLIMB, not the next trade -- the per-trade gate in `fleetroute` asks
+    # the right question -- so this is the alarm and nothing more, and any
+    # hold an older build wrote is lifted.
+    _release_blocks(conn)
+    # Critical only where a trade could go out unhedged: with routing on,
+    # a trade the float cannot carry is SKIPPED, so a short float is a
+    # warning about missed signals, not about naked positions.
     safety.raise_alert(
-        conn, "hedge_overcommitted", "critical",
+        conn, "hedge_overcommitted", "warn" if routed else "critical",
         f"the float cannot cover what is open: {out['committed']:,.2f} "
         f"reserved against {out['usable_equity']:,.2f} usable. {out['note']}. "
-        + ("Hedges are still placed. Settle finished accounts, reserve less, "
-           "or add money to the hedge account."
-           if out["enforcing"] else
-           "The allocator is in shadow, so nothing is held."),
+        + ("Trades that do not fit the free float are skipped. "
+           if routed else "Hedges are still placed. ")
+        + "Settle finished accounts, reserve less, or add money to the "
+          "hedge account.",
         dedupe_key=key, account_id=None,
         detail={"committed": out["committed"],
                 "usable_equity": out["usable_equity"],

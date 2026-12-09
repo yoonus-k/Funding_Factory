@@ -9831,6 +9831,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                   + (document.getElementById('buy-login').value.trim()
                       ? ` \u00b7 ${document.getElementById('buy-login').value.trim()}` : ''),
                   'good');
+            // The float check monitors and never refuses a purchase; what
+            // it found is said here, beside the purchase it is about.
+            if (result.warning) toast(result.warning, 'warn');
             factoryFocus = Number(result.account_id);
             wiringToast(result.wiring);
             renderFactory();
@@ -10199,8 +10202,6 @@ reset ${reset.accounts} account(s) to eval1 and `
             set('fp-ready', pol.basis_ready_points);
             set('fp-maxlineages', pol.max_lineages);
             set('fp-excursion', pol.reservation_excursion);
-            document.getElementById('fp-enforce').value =
-                pol.allocator_enforce ? '1' : '0';
             set('fp-maxlots', pol.max_hedge_lots);
             set('fp-floattarget', pol.hedge_float_target);
             set('fp-deadmargin', pol.lineage_dead_margin_pct);
@@ -10256,12 +10257,6 @@ reset ${reset.accounts} account(s) to eval1 and `
             const body = {};
             // Blank = unchanged. Zero is a real setting for several of these, so
             // an empty box must not be read as one.
-            /* **A SELECT, NOT A NUMBER BOX**, and collected separately
-               because the loop below treats an empty box as "unchanged" --
-               which is right for a number and wrong for a switch, where
-               `0` is a real value and the one that turns it off. */
-            body.allocator_enforce =
-                document.getElementById('fp-enforce').value === '1' ? 1 : 0;
             [['fp-ratio', 'hedge_ratio'], ['fp-basis', 'basis_alert_points'],
              ['fp-ready', 'basis_ready_points'],
              ['fp-maxlineages', 'max_lineages'],
