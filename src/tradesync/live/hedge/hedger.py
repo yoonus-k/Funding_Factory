@@ -90,7 +90,7 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # presses the button. Raise it to be told earlier, lower it to be told
     # only at the line.
     "lineage_dead_margin_pct": 0.25,
-    "max_hedge_lots": 6.0,
+    "max_hedge_lots": 10.0,
     "deadman_seconds": 1800.0,
     "mirror_brackets": True,
     # **HOW FAR BEYOND THE PROP'S BRACKETS THE MIRROR'S SIT**, in percent of
@@ -118,7 +118,7 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "hedge_news_impacts": '["high"]',
     "hedge_news_instruments": '["USD + US Indices + XAUUSD + DXY"]',
     "require_confirm": True,
-    "execute": False,
+    "execute": True,
     "on_basis_blowout": "alert",      # alert | close_both
     "symbol_map": "",                 # "XAUUSD:XAUUSDm"
     # THERE IS NO N. It used to live here -- a trades-to-fail divisor per

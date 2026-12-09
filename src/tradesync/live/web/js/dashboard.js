@@ -11327,3 +11327,28 @@ reset ${reset.accounts} account(s) to eval1 and `
         // words as soon as the file lands. English needs no file at all.
         loadDictionary();
         pollControl();
+
+/* **A STEP IS A SPINNER INCREMENT, NOT A RULE ON WHAT MAY BE TYPED.** The
+   browser validates `value` against `min + n x step`, so a field with min 5
+   and step 10 refused 65 ("nearest valid values are 55 and 65"-style), and
+   alpha with min 0.01 step 0.05 refused 0.21. Every number field's step is
+   brought down to the finest decimal its step and min use, so anything typed
+   to that precision saves; min and max still apply, and the server checks
+   ranges anyway. Run once at load and again for fields added later. */
+(function relaxNumberSteps() {
+    const dec = v => { const s = String(v); const i = s.indexOf('.'); return i < 0 ? 0 : s.length - i - 1; };
+    const fix = el => {
+        const st = el.getAttribute('step');
+        if (!st || st === 'any' || el.dataset.stepFixed) return;
+        const d = Math.max(dec(st), dec(el.getAttribute('min') || '0'));
+        el.setAttribute('step', d ? (1 / 10 ** d).toFixed(d) : '1');
+        el.dataset.stepFixed = '1';
+    };
+    const sweep = root => (root.querySelectorAll ? root.querySelectorAll('input[type=number][step]') : []).forEach(fix);
+    sweep(document);
+    new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => {
+        if (n.nodeType !== 1) return;
+        if (n.matches && n.matches('input[type=number][step]')) fix(n); else sweep(n);
+    }))).observe(document.body, { childList: true, subtree: true });
+})();
+
