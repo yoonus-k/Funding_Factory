@@ -7681,18 +7681,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                         stat(t.failed, 'past the line', t.failed ? 'bad' : ''),
                         stat(t.held, 'held', t.held ? 'warn' : '')),
                      `${t.trades} trades · ${t.hedged} hedged · ${t.refused} refused`)
-                + ftCard('Total balance', fNum(t.balance, 2),
-                     `${fNum(t.start, 2)} starting capital across ${t.accounts} accounts`)
-                + ftCard('Total equity', fNum(t.equity, 2),
-                     `floating ${t.floating > 0 ? '+' : ''}${fNum(t.floating, 2)} on open trades`)
-                + ftCard('Prop P&amp;L', ftMoney(t.pnl),
-                     `${fNum(t.pnl_pct, 2)}% of the starting capital · closed trades`)
-                + ftCard('Hedge P&amp;L', ftMoney(t.hedge_pnl),
-                     `while mirroring · ${fNum(t.runon_pnl, 2)} after the prop closed`)
-                + ftCard('Net if every account fails', ftMoney(t.net_if_fails),
-                     `${fNum(t.recovered, 2)} recovered against ${fNum(t.sunk, 2)} sunk`)
-                + ftCard('Bankroll', ftMoney(b.net),
-                     `${fNum(b.in_hedge_accounts, 2)} in the hedge float · ${fNum(b.fees_paid, 2)} fees`);
+                // Four cards, one per question: the prop books, the cover,
+                // the money behind both. Balance and equity are one fact
+                // (equity is balance plus what is open), and the hedge's
+                // result and what it would return are two halves of one.
+                + ftCard('Prop accounts', statRow(
+                        stat(fNum(t.balance, 2), 'balance'),
+                        stat(ftMoney(t.pnl), 'P&amp;L')),
+                     `equity ${fNum(t.equity, 2)} · ${fNum(t.pnl_pct, 2)}% on ${fNum(t.start, 0)}`)
+                + ftCard('Hedge', statRow(
+                        stat(ftMoney(t.hedge_pnl), 'P&amp;L'),
+                        stat(ftMoney(t.net_if_fails), 'net if all fail')),
+                     `recovers ${fNum(t.recovered, 2)} of ${fNum(t.sunk, 2)} sunk`)
+                + ftCard('Bankroll', statRow(
+                        stat(ftMoney(b.net), 'net'),
+                        stat(fNum(b.in_hedge_accounts, 2), 'hedge float')),
+                     `${fNum(b.fees_paid, 2)} paid in fees`);
             document.getElementById('pf-rows').innerHTML = d.rows.length
                 ? d.rows.map(pfRow).join('')
                 : '<tr><td colspan="15" class="hint">no open accounts</td></tr>';
