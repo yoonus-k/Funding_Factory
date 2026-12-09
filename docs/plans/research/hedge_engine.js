@@ -80,7 +80,7 @@
   const FLEET = { n: 3, float: 8000, floor: 0, tpd: 2, corr: 0,
                   policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
                   shared: true, payouts: "refill",
-                  order: "turns", streak: 3, tightAt: 3, overlap: 0, session: 0, whileOpen: "another", fanout: 1, admit: 0, fit: "skip",
+                  order: "turns", streak: 3, tightAt: 1, overlap: 0, session: 0, whileOpen: "another", fanout: 1, admit: 0, fit: "skip",
                   /* How live trading is planned (contract 4.5.2): `sessions` a day
                      (Asia, NY), `perSession` trades in each, open together on
                      different accounts and instruments. 0 = off, and tpd /
@@ -762,7 +762,8 @@
     const turns = Array.from({ length: n }, (_, j) => F.accts[(F.turn + j) % n]);
     /* adaptive: turns while the free float is at least `tightAt` times what
        every waiting account's next trade needs, closest to done below that.
-       3 measured best on 7 Dec across 45 scenarios (allocator_contract.md 4.5). Finishing
+       3 measured best on 7 Dec across 45 scenarios (allocator_contract.md 4.5);
+       the operator set 1 on 10 Dec, so a real float can leave "closest". Finishing
        a challenge is what brings money back, so a tight float goes to it. */
     if (o === "adaptive") o = tight(F) ? "closest" : "turns";
     if (o === "turns") return turns;

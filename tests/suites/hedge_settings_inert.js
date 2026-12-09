@@ -38,7 +38,7 @@ const cases = [
   ["n", fl("n", 2)], ["float", fl("float", 3000)], ["floor", fl("floor", 1000)], ["tpd (fleet)", fl("tpd", 4)], ["corr", fl("corr", 0.5)],
   ["policy naked", (z) => { fl("policy", "naked")(z); fl("float", 2500)(z); }], ["reserve climb", fl("reserve", "climb")],
   ["payouts all", fl("payouts", "all")], ["shared split", fl("shared", false)], ["maxDays fleet", fl("maxDays", 30)], ["seed", fl("seed", 99)],
-  ["order turns", fl("order", "turns")], ["tightAt", fl("tightAt", 1)], ["streak (capped)", (z) => { fl("order", "capped")(z); fl("streak", 1)(z); }],
+  ["order closest", fl("order", "closest")], ["tightAt", fl("tightAt", 5)], ["streak (capped)", (z) => { fl("order", "capped")(z); fl("streak", 1)(z); }],
   ["fanout", fl("fanout", 2)], ["overlap", fl("overlap", 0.5)], ["whileOpen skip", (z) => { fl("overlap", 0.5)(z); fl("whileOpen", "skip")(z); }],
   ["admit", (z) => { fl("admit", 1)(z); fl("float", 3000)(z); }], ["fit shrink", (z) => { fl("fit", "shrink")(z); fl("float", 3000)(z); }],
   ["sessions", fl("sessions", 3)], ["perSession (with sessions)", (z) => { fl("sessions", 2)(z); fl("perSession", 3)(z); }],

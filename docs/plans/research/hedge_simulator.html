@@ -467,7 +467,7 @@ const shipped = () => Object.fromEntries(Object.entries(E.PRESETS).map(([k, p]) 
     { kpol: p.funded.dd === "static" ? "stage" : "dynamic" }) }]));
 /* The page plans live trading: two sessions (Asia, NY), three trades each,
    routed by the rule decided on 7 Dec (contract 4.5): adaptive, tight at 3. */
-const fleetDefaults = () => Object.assign(clone(E.FLEET), { sessions: 2, perSession: 3, order: "adaptive", tightAt: 3 });
+const fleetDefaults = () => Object.assign(clone(E.FLEET), { sessions: 2, perSession: 3, order: "adaptive", tightAt: 1 });
 let D = { active: "fn2", list: shipped(), f: fleetDefaults(), mix: [], tab: "sum",
   cmp: { list: [], res: {}, acc: "normal", studies: {}, view: "sum", focus: 0, metric: "n1", sweepSid: null } };
 /* One account trades at most once a session, so its trades a day is the
