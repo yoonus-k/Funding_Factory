@@ -147,7 +147,7 @@ class Config:
     # the mandate.
     hedge_ratio: float = 0.0
     mirror_brackets: bool = True
-    max_hedge_lots: float = 10.0            # the server's policy replaces it
+    max_hedge_lots: float = 100.0           # the server's policy replaces it
     # IN THE HEDGE BROKER'S POINTS, which is a per-symbol unit and the trap
     # here. This was 30 with the note "= $0.30 on gold" -- true for a 2-decimal
     # quote, where point = 0.01. Exness raw gold is 3-decimal, point = 0.001, so
