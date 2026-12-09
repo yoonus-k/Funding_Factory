@@ -242,3 +242,29 @@ def test_risk_past_the_daily_limit_is_a_status_pill(c):
                           acct, venue=False)
     risk = [r for r in rows if r[0][0] == "risk_size"]
     assert risk and risk[0][1].get("warn")
+
+
+def test_one_accounts_red_row_benches_it_not_the_factory():
+    """9 Dec: #2 lost its day and the whole strip read BLOCKED while #3-#5
+    could trade. A per-account red row takes that account out; the factory
+    is BLOCKED only by a shared failure or when every account is out."""
+    from tradesync.live.hedge import factory
+
+    def row(key, label, state, value=""):
+        return {"key": key, "label": label, "state": state, "value": value,
+                "detail": "", "fix": ""}
+    pol = {"execute": 1}
+    rows = [row("daily_loss:2", "daily loss #2", "bad", "day LOST"),
+            row("daily_loss:3", "daily loss #3", "ok"),
+            row("margin", "margin", "ok")]
+    g = factory._gate(rows, pol)
+    assert g["state"] == "degraded" and g["out"] == [2]
+    assert g["blockers"] == 0 and "#2 out" in g["headline"]
+    assert {x["label"]: x["state"] for x in g["groups"]}["daily loss"] == "warn"
+
+    rows[1] = row("daily_loss:3", "daily loss #3", "bad", "day LOST")
+    assert factory._gate(rows, pol)["state"] == "blocked"   # everyone is out
+
+    rows[1] = row("daily_loss:3", "daily loss #3", "ok")
+    rows[2] = row("margin", "margin", "bad")
+    assert factory._gate(rows, pol)["state"] == "blocked"   # shared failure

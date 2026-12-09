@@ -6971,6 +6971,30 @@ def _gate(rows: list[dict], pol) -> dict:
     """
     claimed = {k for _, _, keys in GATE_GROUPS for k in keys}
 
+    # **ONE ACCOUNT'S BAD DAY IS NOT THE FACTORY'S.** A row keyed
+    # `daily_loss:2` is about account 2 alone. When it was red the whole strip
+    # read BLOCKED, while #3, #4 and #5 could trade and be hedged perfectly
+    # well (9 Dec: #2 lost its day, the light went red for everyone). Such a
+    # row now takes its ACCOUNT out, not the factory: the row stays red so the
+    # account's own trouble is plain, its chip goes amber, and the light reads
+    # BLOCKED only when a shared check fails or every account is out.
+    def acct_of(r):
+        tail = r["key"].split(":", 1)
+        return tail[1] if len(tail) == 2 and tail[1].isdigit() else None
+    accounts = {a for a in map(acct_of, rows) if a}
+    out = sorted({acct_of(r) for r in rows
+                  if r["state"] == "bad" and acct_of(r)}, key=int)
+    all_out = bool(accounts) and set(out) == accounts
+
+    def stops(r):
+        """Does this red row stop the whole factory?"""
+        return r["state"] == "bad" and (acct_of(r) is None or all_out)
+
+    def tone(rs):
+        return ("bad" if any(stops(r) for r in rs)
+                else "warn" if any(r["state"] in ("bad", "warn") for r in rs)
+                else "ok")
+
     groups = []
     for key, label, members in GATE_GROUPS:
         # `daily_loss:2` is `daily_loss` for lineage 2.
@@ -6987,9 +7011,8 @@ def _gate(rows: list[dict], pol) -> dict:
             continue
         if not mine:
             continue
-        state = ("bad" if any(r["state"] == "bad" for r in mine)
-                 else "warn" if any(r["state"] == "warn" for r in mine) else "ok")
-        lead = next((r for r in mine if r["state"] == state), mine[0])
+        state = tone(mine)
+        lead = next((r for r in mine if r["state"] == "bad"), None)             or next((r for r in mine if r["state"] == state), mine[0])
         groups.append({"key": key, "label": label, "state": state,
                        "value": lead.get("value") or lead.get("detail") or "",
                        "detail": lead.get("detail") or "",
@@ -6998,15 +7021,15 @@ def _gate(rows: list[dict], pol) -> dict:
 
     extra = [r for r in rows if r["key"].split(":")[0] not in claimed]
     if extra:
-        state = ("bad" if any(r["state"] == "bad" for r in extra)
-                 else "warn" if any(r["state"] == "warn" for r in extra) else "ok")
-        lead = next((r for r in extra if r["state"] == state), extra[0])
+        state = tone(extra)
+        lead = next((r for r in extra if r["state"] == "bad"), None)             or next((r for r in extra if r["state"] == state), extra[0])
         groups.append({"key": "system", "label": "system", "state": state,
                        "value": lead.get("value") or lead.get("detail") or "",
                        "detail": lead.get("detail") or "",
                        "fix": lead.get("fix") or "", "rows": extra})
 
-    blockers = [r for r in rows if r["state"] == "bad"]
+    blockers = [r for r in rows if stops(r)]
+    benched = [r for r in rows if r["state"] == "bad" and not stops(r)]
     warnings = [r for r in rows if r["state"] == "warn"]
     shadow = not bool(_pol(pol, "execute", 0))
 
@@ -7014,6 +7037,14 @@ def _gate(rows: list[dict], pol) -> dict:
         state, words = "blocked", "BLOCKED"
         headline = (f"{blockers[0]['label']}: "
                     f"{blockers[0].get('value') or blockers[0]['detail']}")
+    elif benched:
+        # The factory runs; named accounts sit out. Said before shadow and
+        # before ordinary warnings, because it is the thing to know first.
+        state, words = ("shadow", "SHADOW") if shadow else ("degraded", "READY")
+        b = benched[0]
+        headline = (f"{', '.join('#' + a for a in out)} out - "
+                    f"{b['label']}: {b.get('value') or b['detail']}"
+                    f" - the others can trade")
     elif shadow:
         state, words = "shadow", "SHADOW"
         headline = "nothing reaches a broker - arm the factory to go live"
@@ -7029,7 +7060,7 @@ def _gate(rows: list[dict], pol) -> dict:
 
     return {"state": state, "words": words, "headline": headline,
             "blockers": len(blockers), "warnings": len(warnings),
-            "groups": groups}
+            "out": [int(a) for a in out], "groups": groups}
 
 
 def _pol(pol, column: str, fallback):

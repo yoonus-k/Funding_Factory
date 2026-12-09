@@ -6563,12 +6563,17 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             const all = groups.reduce((acc, x) => acc.concat(
                 x.rows && x.rows.length ? x.rows : [x]), []);
-            const nbad = all.filter(r => r.state === 'bad').length;
+            /* Blocking is the SERVER's count: a red row that belongs to one
+               account takes that account out, not the factory (see `_gate`). */
+            const nbad = g.blockers ?? all.filter(r => r.state === 'bad').length;
+            const out = g.out || [];
             const nwarn = all.filter(r => r.state === 'warn').length;
+            const outTxt = out.length ? `${out.map(a => '#' + a).join(', ')} out` : '';
             const tally = nbad
                 ? `${nbad} blocking${nwarn ? ` · ${nwarn} to watch` : ''}`
-                : nwarn ? `${nwarn} to watch · ${all.length - nwarn} clear`
-                        : `all ${all.length} checks clear`;
+                : [outTxt, nwarn ? `${nwarn} to watch` : '',
+                   `${all.length - nwarn - all.filter(r => r.state === 'bad').length} clear`]
+                    .filter(Boolean).join(' · ');
 
             /* A row inside the MANDATE tile called "mandate lineage" says
                "mandate" twice. The server keeps the full label because two
