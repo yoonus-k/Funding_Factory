@@ -2844,7 +2844,15 @@ function closeOtherFloaters(source) {
                 // ladder working. It is the third way a healthy-looking row can
                 // be silent, after unseated and locked, and the only one that
                 // fixes itself.
-                const state = a.factory
+                // A HELD FACTORY ACCOUNT READ "RUN BY THE FACTORY" LIKE EVERY
+                // OTHER, so nothing on this table said three of five were not
+                // trading. The hold wins the badge, with its reason, exactly as
+                // a lock does on a copier row.
+                const heldWhy = a.routing_lock_reason || 'routing stopped';
+                const refused = /hedge refused/i.test(heldWhy);
+                const state = a.factory && a.routing_locked
+                    ? `<span class="state ${refused ? 'warn' : 'stop'}" title="${escapeHtml(heldWhy)}. Nothing new is routed to it. Fix the cause, then ⋯ → Resume copying.">⏸ HELD · ${refused ? 'hedge refused' : 'locked'}</span>`
+                    : a.factory
                     ? `<span class="state idle" title="Driven by the prop agent and mirrored by the hedge agent. Its pass, its settlement and its hedge are all on the Factory tab.">🏭 RUN BY THE FACTORY</span>`
                     : !a.routing_locked
                     ? ((a.seat === null || a.seat === undefined)
@@ -3122,7 +3130,9 @@ function closeOtherFloaters(source) {
                 // WIN being protected, so resuming it risks a pass already
                 // earned. The menu says which one it is.
                 items.push({ act: 'unlock', icon: '\u25b6', label: 'Resume copying',
-                    value: a.awaiting_pass ? 'risks the pass' : 'lock resolved elsewhere',
+                    value: a.awaiting_pass ? 'risks the pass'
+                        : /hedge refused/i.test(a.routing_lock_reason || '')
+                        ? 'held after a refused hedge' : 'lock resolved elsewhere',
                     tone: a.awaiting_pass ? 'warn' : '' });
             } else {
                 items.push({ act: 'pause', icon: '\u23f8', label: 'Pause copying',

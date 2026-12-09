@@ -1643,6 +1643,10 @@
                       border:1px solid rgba(95,214,164,.35); }
         .state.stop { color:var(--bad-soft); background:rgba(224,132,132,.13);
                       border:1px solid rgba(224,132,132,.35); }
+        /* Held: not trading until someone releases it -- a hedge was refused,
+           which is fixable and not a corpse, so amber rather than red. */
+        .state.warn { color:var(--warn-deep); background:color-mix(in srgb, var(--warn-deep) 13%, transparent);
+                      border:1px solid color-mix(in srgb, var(--warn-deep) 35%, transparent); }
         /* Unseated is neither. Nothing is wrong and nothing has been won -- the
            operator took this account out of the rotation on purpose. Drawing it
            red would put a deliberate stand-down in the same colour as a corpse. */
