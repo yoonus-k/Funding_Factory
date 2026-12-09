@@ -3640,6 +3640,15 @@
 /* FLOAT & ROUTING (v54, v55). */
 .route-table td.lead .hint { font-size: .78rem; }
 .route-table tr.route-next td { background: rgba(95,214,164,.08); }
+/* The Agents table's rows carry their account's routing state. */
+#factory-roles tr.ag-next td { background: color-mix(in srgb, var(--good) 14%, transparent); }
+#factory-roles tr.ag-next td:first-child { box-shadow: inset 3px 0 0 var(--good); }
+#factory-roles tr.ag-fits td { background: color-mix(in srgb, var(--good) 5%, transparent); }
+#factory-roles tr.ag-warn td { background: color-mix(in srgb, var(--warn) 8%, transparent); }
+#factory-roles tr.ag-bad td  { background: color-mix(in srgb, var(--bad) 10%, transparent); }
+#factory-roles tr.ag-bad td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+#factory-roles tr.ag-mute td { opacity: .55; }
+#factory-roles td.ag-nx { white-space: nowrap; }
 .route-table td .btn.small { white-space: nowrap; }
 .route-alarm {
     display: flex; align-items: center; gap: .8rem; margin-bottom: 1.5rem;

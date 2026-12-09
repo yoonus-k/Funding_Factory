@@ -5558,6 +5558,68 @@ reset ${reset.accounts} account(s) to eval1 and `
                              adaptive: 'Adaptive' };
         const rtWhen = s => escapeHtml(String(s || '').replace('T', ' ').slice(5, 16));
 
+        /* **THE AGENTS TABLE SAYS WHO TAKES THE NEXT TRADE.** Which account
+           is next, which is in a trade and which the float cannot carry lived
+           in the Float & routing table, keyed by account; this table is keyed
+           by machine, so "is prop4-pc2 the next one" meant reading both. Each
+           prop row now carries its account's routing state and the row's tint
+           says it at a glance: green = takes the next signal, faint green =
+           would fit, red = the agent or the float is failing it, dimmed = not
+           trading. Repainted when either payload arrives. */
+        let agentsLast = null;
+        function agentNext(n) {
+            if (n.status !== 'online') return ['<span class="bad">offline</span>', 'ag-bad'];
+            if (!n.session_alive) return ['<span class="bad">no MT5 link</span>', 'ag-bad'];
+            const c = routeCard;
+            if (n.role === 'hedge') {
+                if (!c || !c.ok) return ['<span class="unset">—</span>', ''];
+                return [`<span class="${!c.known ? 'bad' : c.tight ? 'warn' : 'good'}">${
+                    !c.known ? t('no float reading') : `${t('free float')} ${fNum(c.free)}`}</span>`,
+                    !c.known ? 'ag-bad' : c.tight ? 'ag-warn' : ''];
+            }
+            if (n.link_problem) return ['<span class="bad">not linked</span>', 'ag-bad'];
+            const r = n.claimed_by && c && c.ok ? routeRow(n.claimed_by) : null;
+            if (!r) return ['<span class="unset">—</span>', ''];
+            const [word, tone] = routeState(r);
+            const need = r.live && !r.busy && r.need != null
+                ? ` <span class="hint">${t('needs')} ${fNum(r.need)}</span>` : '';
+            return [`<span class="pill pill-${tone}">${escapeHtml(t(word))}</span>${need}`,
+                    r.next ? 'ag-next' : tone === 'bad' ? 'ag-bad'
+                    : r.busy ? 'ag-busy' : !r.live ? 'ag-mute' : 'ag-fits'];
+        }
+        function renderAgentRows() {
+            if (!agentsLast) return;
+            const roles = agentsLast.roles, d = { lineages: agentsLast.lineages };
+            document.getElementById('factory-roles').innerHTML = roles.length
+                ? roles.map(n => { const [nx, cls] = agentNext(n); return `<tr class="${cls}">
+                    <td class="lead">${connDot(n)}${escapeHtml(n.node_id)}</td>
+                    <td>${n.role}${n.role === 'prop' && n.claimed_by && !n.link_problem
+                        ? ` <span class="share">#${n.claimed_by}</span>` : ''}${
+                        n.link_problem && n.status === 'online'
+                        ? ` <span class="bad" title="${escapeHtml(n.link_problem)}">not linked</span>` : ''}</td>
+                    <td class="${n.status === 'online' ? 'good' : 'bad'}">${n.status}</td>
+                    <td class="${n.session_alive ? 'good' : 'bad'}">${
+                        n.session_alive ? 'linked' : 'NO MT5 LINK'}</td>
+                    <td>${n.execute ? '<span class="bad">live</span>' : 'shadow'}</td>
+                    <td class="num">${n.broker_login ?? '<span class="unset">—</span>'}</td>
+                    <td class="num">${fNum(n.balance, 2)}</td>
+                    <td class="num">${fNum(n.equity, 2)}</td>
+                    <td class="num">${n.poll_interval_ms ?? '—'} ms</td>
+                    <td class="num ${n.outbox_unsent ? 'bad' : ''}">${n.outbox_unsent ?? 0}</td>
+                    <td class="ag-nx">${nx}</td>
+                    <td class="hint">${fmtWhen(n.last_ping) || n.last_ping || '—'}</td>
+                    <td>${n.status === 'online'
+                        ? (n.role === 'prop' && n.broker_login && !n.claimed_by
+                           && (d.lineages || []).length
+                           ? `<button type="button" class="linkbtn" data-link-login="${escapeHtml(String(n.broker_login))}"
+                                data-server="${escapeHtml(n.broker_server || '')}">🔗 link</button>` : '')
+                        : `<button type="button" class="linkbtn" data-forget-role="${escapeHtml(n.node_id)}"
+                                   title="Remove ${escapeHtml(n.node_id)} from this table"
+                           >✕</button>`}</td>
+                  </tr>`; }).join('')
+                : '<tr><td colspan="13" class="hint">no agent has reported yet</td></tr>';
+        }
+
         function renderRouting() {
             const c = routeCard;
             const sum = document.getElementById('route-summary');
@@ -5635,6 +5697,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 : `<p class="hint">${c.trailing_accounts
                     ? t('no re-strikes yet')
                     : t('every account is on a static drawdown, so K never moves.')}</p>`;
+            renderAgentRows();
             const alarms = (c.deadlock_add != null ? 1 : 0) + (c.mode !== 'on' ? 1 : 0);
             badge.style.display = alarms ? '' : 'none';
             badge.textContent = alarms ? String(alarms) : '';
@@ -6297,34 +6360,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             // `node` table, which is a DIFFERENT population -- pointing this
             // button at it answered "no node 'test-prop-1'" for a row sitting
             // in plain sight.
-            const roles = d.roles || [];
-            document.getElementById('factory-roles').innerHTML = roles.length
-                ? roles.map(n => `<tr>
-                    <td class="lead">${connDot(n)}${escapeHtml(n.node_id)}</td>
-                    <td>${n.role}${n.role === 'prop' && n.claimed_by && !n.link_problem
-                        ? ` <span class="share">#${n.claimed_by}</span>` : ''}${
-                        n.link_problem && n.status === 'online'
-                        ? ` <span class="bad" title="${escapeHtml(n.link_problem)}">not linked</span>` : ''}</td>
-                    <td class="${n.status === 'online' ? 'good' : 'bad'}">${n.status}</td>
-                    <td class="${n.session_alive ? 'good' : 'bad'}">${
-                        n.session_alive ? 'linked' : 'NO MT5 LINK'}</td>
-                    <td>${n.execute ? '<span class="bad">live</span>' : 'shadow'}</td>
-                    <td class="num">${n.broker_login ?? '<span class="unset">—</span>'}</td>
-                    <td class="num">${fNum(n.balance, 2)}</td>
-                    <td class="num">${fNum(n.equity, 2)}</td>
-                    <td class="num">${n.poll_interval_ms ?? '—'} ms</td>
-                    <td class="num ${n.outbox_unsent ? 'bad' : ''}">${n.outbox_unsent ?? 0}</td>
-                    <td class="hint">${fmtWhen(n.last_ping) || n.last_ping || '—'}</td>
-                    <td>${n.status === 'online'
-                        ? (n.role === 'prop' && n.broker_login && !n.claimed_by
-                           && (d.lineages || []).length
-                           ? `<button type="button" class="linkbtn" data-link-login="${escapeHtml(String(n.broker_login))}"
-                                data-server="${escapeHtml(n.broker_server || '')}">🔗 link</button>` : '')
-                        : `<button type="button" class="linkbtn" data-forget-role="${escapeHtml(n.node_id)}"
-                                   title="Remove ${escapeHtml(n.node_id)} from this table"
-                           >✕</button>`}</td>
-                  </tr>`).join('')
-                : '<tr><td colspan="12" class="hint">no agent has reported yet</td></tr>';
+            agentsLast = { roles: d.roles || [], lineages: d.lineages || [] };
+            renderAgentRows();
 
             // -- effectiveness -----------------------------------------------------
             const pct = v => `${fNum((v ?? 0) * 100, 1)}%`;

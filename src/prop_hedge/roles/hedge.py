@@ -366,7 +366,7 @@ class HedgeRole:
                                        symbol=ev.symbol, volume=prop_lots,
                                        reason=why))]
 
-        open_lots = self.open_hedge_lots()
+        open_lots = self.open_hedge_lots(ev.symbol)
 
         # A NEW K MEANS THE OLD DUST IS NOT SPENDABLE. See `_carry`.
         lpp = float(self.mandate.lots_per_prop_lot or 0.0)
@@ -716,7 +716,7 @@ class HedgeRole:
     #: margin call on the account that is supposed to be the safety net.
     margin_safety_share: float = 0.5
 
-    def open_hedge_lots(self) -> float:
+    def open_hedge_lots(self, symbol: str | None = None) -> float:
         """Hedge lots this agent currently has at the broker.
 
         Read off the pair map rather than off the terminal, because this is
@@ -726,10 +726,18 @@ class HedgeRole:
         branch 2, still counts -- so the ceiling errs towards less exposure,
         which is the direction to err in.
         """
+        # **PER SYMBOL WHEN ONE IS NAMED.** A lot is not a unit across
+        # instruments -- one lot of USTEC is a fifteenth of a lot of gold in
+        # money -- so summing 4.80 GBPJPY with 0.60 gold against one gold-sized
+        # ceiling refused a USTEC hedge on a book that was nowhere near full.
+        # Both sides go through the map, so XAUUSD and GOLD are one bucket.
+        want = self.symbol_map.get(symbol, symbol) if symbol else None
         try:
             return round(sum(float(p.lots or 0.0)
                              for p in self.store.live_pairs()
-                             if p.hedge_ticket is not None), 2)
+                             if p.hedge_ticket is not None
+                             and (want is None or self.symbol_map.get(
+                                 p.symbol, p.symbol) == want)), 2)
         except Exception as exc:
             log.debug("cannot total the open hedge lots: %s", exc)
             return 0.0

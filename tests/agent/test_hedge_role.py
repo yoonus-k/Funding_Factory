@@ -1380,6 +1380,16 @@ class TestTheCeilingIsOnTheWholeBook:
                           volume=1.0, volume_closed=1.0))
         assert role.open_hedge_lots() == 0.0
 
+    def test_the_ceiling_is_counted_per_symbol(self, role, store):
+        """A lot of GBPJPY is not a lot of gold: another symbol's hedges do
+        not use up this one's ceiling. Names go through the map, so two prop
+        spellings of one instrument share a bucket."""
+        role.handle(prop_market_fill(ticket=8010))
+        assert role.open_hedge_lots("XAUUSD") == pytest.approx(0.06, abs=0.001)
+        assert role.open_hedge_lots("USTEC") == 0.0
+        role.symbol_map = {"XAUUSD": "XAUUSDr", "GOLD": "XAUUSDr"}
+        assert role.open_hedge_lots("GOLD") == pytest.approx(0.06, abs=0.001)
+
     def test_a_mirror_left_running_still_occupies_the_ceiling(self, role, store):
         """**IT IS STILL USING MARGIN.** The prop leg going away does not free
         a lot at the hedge broker, so a run-on mirror has to go on counting
