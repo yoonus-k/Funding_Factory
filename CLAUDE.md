@@ -2241,7 +2241,8 @@ the copier copy-all -- the simulator's "copies = N", its worst case for a
 shared float. `fleetroute.route_signal` now runs at the end of `evaluate`:
 among the factory accounts that passed every safety gate, the routing rule
 (`fleetrules`, all eight of the simulator's, parity-tested in
-`test_fleet_parity.py`; adaptive / `tight_at` 3 by default) offers the signal
+`test_fleet_parity.py`; adaptive / `tight_at` 1 by default since v57 -- at 3 the
+fleet read as tight almost always) offers the signal
 to the first that is FLAT and whose need for THIS signal (`K x (take + cost x
 stake) + margin`, from the signal's own entry, stop and take profit) fits the
 free float less every open trade's need. The rest become `factory_*` skips;
@@ -2250,6 +2251,16 @@ trade at all raises `factory_deadlock` ("Float short: add $X"). One open
 factory trade per symbol, never the opposite side at one firm.
 `factory_route_mode` off / shadow / on is the switch. **Hand trades are never
 refused**: the account card shows the next trade's need before it is placed.
+
+**MONEY IS PRICED PER INSTRUMENT, NEVER AS GOLD (v58, 10 Dec 2026).** A
+false "float short" came from pricing a USTEC trade with gold's 100 oz
+contract. The agent reports `value_per_price` (`point_value / point`: account
+money per 1.00 of price per lot, right in any quote currency -- a GBPJPY
+contract is in yen) in the hedge heartbeat; `fleetroute.value_of` prices open
+trades and costs from it (typed > reported > contract size > 100), and the
+capacity check compares open NOTIONAL money against `equity x share /
+hedge_capacity_excursion_pct`, not gold lots. Any new sizing or money formula
+goes through `value_of` or stays contract-free like `fleetrules`' margin.
 
 **A trailing line re-strikes K** (`hedger.restrike_check`, on every prop
 snapshot, only when flat; `hedge_restrike` logs each one). The line type is
