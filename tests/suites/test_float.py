@@ -311,3 +311,16 @@ def test_a_settled_account_takes_its_state_alerts_with_it(c):
     open_kinds = {r[0] for r in c.execute(
         "SELECT kind FROM alert WHERE account_id=3 AND cleared_at IS NULL")}
     assert open_kinds == {"lineage_cover_settling"}
+
+
+def test_a_closed_account_does_not_raise_its_daily_breach_again(c):
+    """10 Dec: #3 and #4 were settled, and the next prop heartbeat raised
+    the daily breach straight back, critical, on a closed account."""
+    safety.raise_alert(c, "hedge_daily_breach", "critical", "day lost",
+                       "hedge_daily_breach:3:x", account_id=3)
+    c.execute("UPDATE prop_account SET closed_at='2026-12-10T16:00:00' "
+              "WHERE account_id=3")
+    factory._check_daily(c, 3)
+    assert c.execute("SELECT COUNT(*) FROM alert WHERE account_id=3 "
+                     "AND kind='hedge_daily_breach' "
+                     "AND cleared_at IS NULL").fetchone()[0] == 0

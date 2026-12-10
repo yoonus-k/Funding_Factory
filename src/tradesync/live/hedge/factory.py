@@ -5883,6 +5883,16 @@ def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:
                        (account_id,)).fetchone()
     if acc is None:
         return
+    # A settled account has no daily line left to watch. Its terminal goes on
+    # reporting, so without this the breach came back the second after the
+    # settle cleared it, and stayed critical on a closed account.
+    if acc["closed_at"] is not None:
+        for stale in conn.execute(
+                "SELECT dedupe_key FROM alert WHERE kind='hedge_daily_breach' "
+                "AND account_id=? AND cleared_at IS NULL",
+                (account_id,)).fetchall():
+            safety.clear_alert(conn, stale["dedupe_key"])
+        return
     room = daily_room(conn, acc)
     if room is None or room["rule_pct"] is None:
         return
