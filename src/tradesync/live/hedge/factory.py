@@ -5524,6 +5524,23 @@ def _check_unbracketed(conn: sqlite3.Connection, account_id: int) -> None:
 FLOAT_THIN_CLEAR_SHARE = 0.90
 
 
+
+def _thin_words(cap: dict) -> tuple[str, str] | None:
+    """The float-thin finding in MONEY, when it was judged in money: what is
+    open, what the float carries, and what the configured move would cost.
+    None when the verdict came from the older lots rule."""
+    ceiling = float(cap.get("notional_ceiling") or 0.0)
+    held = cap.get("open_notional")
+    if ceiling <= 0 or held is None:
+        return None
+    pct = float(cap.get("excursion_pct") or 0.0)
+    move = float(held) * pct / 100.0
+    eq = float(cap.get("equity") or 0.0)
+    text = (f"{float(held):,.0f} of hedge notional is open against "
+            f"{ceiling:,.0f} the float carries - a {pct:g}% move against "
+            f"every hedge costs {move:,.0f} against equity {eq:,.0f}")
+    return text, f"{float(held):,.0f} of {ceiling:,.0f}"
+
 def _float_is_thin(conn: sqlite3.Connection, cap: dict) -> bool:
     """Is the book past what the float carries? With hysteresis.
 
@@ -5627,12 +5644,14 @@ def _check_float(conn: sqlite3.Connection, account_id: int) -> None:
     ceiling = float(cap.get("lots") or 0.0)
     if _float_is_thin(conn, cap):
         to_zero = cap.get("dollars_to_zero")
+        money = _thin_words(cap)
         safety.raise_alert(
             conn, "hedge_float_thin", "warn",
-            f"{open_lots:.2f} hedge lots are open against a float that "
-            f"carries {ceiling:.2f}"
-            + (f" - ${float(to_zero):,.2f} of adverse movement in the "
-               f"instrument takes the float to zero" if to_zero else "")
+            (money[0] if money is not None else
+             f"{open_lots:.2f} hedge lots are open against a float that "
+             f"carries {ceiling:.2f}"
+             + (f" - ${float(to_zero):,.2f} of adverse movement in the "
+                f"instrument takes the float to zero" if to_zero else ""))
             + ". The hedge account is the safety net and it is thinner than "
               "the book it is carrying: add funds, or lower the hedge ratio.",
             "hedge_float_thin", account_id=None,
@@ -6543,7 +6562,17 @@ def preflight(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
         next_total = round(held_lots + factor, 2)
         close_to = (bool(cap_lots) and not over
                     and next_total > float(cap_lots))
-        if over or close_to:
+        money = _thin_words(_cap)
+        if money is not None:
+            close_to = False            # a "next lot" is not a money unit
+        if over and money is not None:
+            check("float", "float", False, money[0] + as_of,
+                  "the hedge account is the safety net and it is thinner "
+                  "than the book it carries. A liquidation closes EVERY "
+                  "hedge at once and leaves every prop trade naked together "
+                  "- add funds, or lower the hedge ratio",
+                  value=money[1])
+        elif over or close_to:
             room = (f"{held_lots:.2f} hedge lots are open against a float "
                     f"that carries {float(cap_lots):.2f}" if over else
                     f"{held_lots:.2f} of {float(cap_lots):.2f} hedge lots are "
