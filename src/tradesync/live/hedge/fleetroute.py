@@ -113,6 +113,47 @@ def reported_contracts(conn: sqlite3.Connection) -> dict[str, float]:
     return out
 
 
+def reported_values(conn: sqlite3.Connection) -> dict[str, float]:
+    """{normalised symbol: account money per 1.00 of price per lot} from the
+    hedge agent's heartbeat -- the broker's tick value, so it is right in any
+    quote currency (a contract size is yen on GBPJPY)."""
+    out: dict[str, float] = {}
+    try:
+        rows = conn.execute(
+            "SELECT facts FROM factory_heartbeat WHERE role='hedge' "
+            " ORDER BY last_ping DESC").fetchall()
+    except sqlite3.Error:
+        return out
+    for r in reversed(rows):            # the newest heartbeat wins
+        try:
+            got = (json.loads(r[0] or "{}") or {}).get("value_per_price") or {}
+        except (TypeError, ValueError):
+            continue
+        for sym, v in got.items():
+            try:
+                if float(v) > 0:
+                    out[norm_symbol(sym)] = float(v)
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def value_of(pol: dict, symbol, conn: sqlite3.Connection | None = None
+             ) -> float:
+    """Account money one lot makes or loses per 1.00 of price.
+
+    The broker's own figure when the hedge agent has reported it; otherwise
+    the contract size, which is the same thing only when the symbol is quoted
+    in the account's currency (gold, US indices -- not GBPJPY)."""
+    if conn is not None:
+        key = norm_symbol(symbol)
+        if key not in contracts(pol):
+            got = reported_values(conn).get(key)
+            if got:
+                return got
+    return contract_of(pol, symbol, conn)
+
+
 def contract_of(pol: dict, symbol, conn: sqlite3.Connection | None = None
                 ) -> float:
     """Typed `symbol_contracts` first, then what the broker reported, then
@@ -189,7 +230,7 @@ def open_trades(conn: sqlite3.Connection, pol: dict) -> dict[int, list[dict]]:
         lots = _f(r["lots"])
         entry = _f(r["prop_entry"])
         tp, sl = _f(r["prop_tp"]), _f(r["prop_sl"])
-        c = contract_of(pol, r["symbol"], conn)
+        c = value_of(pol, r["symbol"], conn)
         win = lots * c * abs(tp - entry) if tp and entry else None
         risk = lots * c * abs(entry - sl) if sl and entry else 0.0
         if win is None:

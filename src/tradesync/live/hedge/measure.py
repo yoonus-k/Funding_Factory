@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from tradesync.live.copier import fleet
 from tradesync.live.db import now
 from tradesync.live.hedge import hedger, trades
-from tradesync.live.hedge.fleetroute import contract_of
+from tradesync.live.hedge.fleetroute import value_of
 
 
 def _since(days: int) -> str:
@@ -39,7 +39,7 @@ def _costs(conn: sqlite3.Connection, pol: dict, since: str) -> list[float]:
             "  FROM hedge_position WHERE state='closed' AND closed_at >= ? "
             "   AND lots > 0 AND prop_sl IS NOT NULL AND prop_entry IS NOT NULL",
             (since,)).fetchall():
-        at_stop = float(r["lots"]) * contract_of(pol, r["symbol"], conn) * abs(
+        at_stop = float(r["lots"]) * value_of(pol, r["symbol"], conn) * abs(
             float(r["prop_entry"]) - float(r["prop_sl"]))
         if at_stop > 0:
             out.append(abs(float(r["exec_cost"] or 0.0)) / at_stop * 100.0)

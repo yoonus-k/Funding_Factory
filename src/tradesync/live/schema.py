@@ -69,7 +69,7 @@ import sqlite3
 #     restricted news releases because nothing on the box knew when one was.
 # v54 multi-hedge routing live: one factory account per signal, the per-trade
 #     gate, missed signals, dynamic K on trailing lines, per-phase line types.
-SCHEMA_VERSION = 57
+SCHEMA_VERSION = 58
 
 
 class SchemaVersionError(RuntimeError):
@@ -2886,6 +2886,16 @@ V57 = [
 ]
 
 
+V58 = [
+    # **THE CAPACITY CEILING IN MONEY, NOT GOLD LOTS** (v58). The excursion was
+    # dollars of gold and the ceiling lots of gold, so 25 USTEC lots read as
+    # 13x over a 1.9-lot ceiling; set to `refuse`, every Nasdaq hedge would
+    # have been refused and left naked. A percent move against notional means
+    # the same on every instrument. NULL reads the default (0.4%).
+    "ALTER TABLE factory_policy ADD COLUMN hedge_capacity_excursion_pct REAL",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2943,6 +2953,7 @@ MIGRATIONS: dict[int, list[str]] = {
     55: V55,
     56: V56,
     57: V57,
+    58: V58,
 }
 
 

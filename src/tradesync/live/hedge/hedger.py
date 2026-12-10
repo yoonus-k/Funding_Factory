@@ -161,6 +161,12 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # the action is `warn` rather than `refuse` because refusing turns a thin
     # float into no insurance at all.
     "hedge_capacity_excursion": 15.0,
+    # **THE SAME QUESTION IN A UNIT EVERY INSTRUMENT SHARES.** The dollar
+    # excursion above is gold's ($15 of a ~3,800 price, about 0.4%) and a lot
+    # is not a unit across instruments: 25 USTEC lots read as 13x over a
+    # 1.9-lot gold ceiling. The ceiling is now notional in the hedge account's
+    # money against a percent move, which means the same on every symbol.
+    "hedge_capacity_excursion_pct": 0.4,
     "hedge_capacity_equity_share": 0.80,
     "hedge_capacity_action": "warn",
     # **THE PHASE 0 GATE: THE PLAN'S ECONOMIC BOUND, IN THE RIGHT UNIT.**
@@ -735,6 +741,16 @@ def capacity_lots(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         # not a ceiling, and 0.01 is the step on every symbol this trades.
         raw = equity * share / (excursion * per_lot)
         out["lots"] = float(int(raw * 100) / 100.0)
+
+    # The universal ceiling: notional (account money) the float carries if
+    # every open hedge moves `pct` against it. `open_notional` is the agent's
+    # own sum, priced with the broker's tick value -- right in any currency.
+    pct = float(pol.get("hedge_capacity_excursion_pct") or 0.0)
+    out["excursion_pct"] = pct
+    out["notional_ceiling"] = (round(equity * share / (pct / 100.0), 2)
+                               if equity > 0 and share > 0 and pct > 0 else 0.0)
+    on = facts.get("open_notional")
+    out["open_notional"] = None if on is None else round(float(on), 2)
     return out
 
 
@@ -1642,6 +1658,7 @@ def mandate(conn: sqlite3.Connection,
         # this is what the money can carry. The agent applies both; which one
         # bites is whichever is smaller, and only this one moves on its own.
         "capacity_lots": float(_capacity["lots"]),
+        "capacity_notional": float(_capacity.get("notional_ceiling") or 0.0),
         "capacity_action": str(_capacity["action"]),
         "hedge_ratio": float(led["hedge_ratio"]),
         "version": int(led["mandate_version"]),

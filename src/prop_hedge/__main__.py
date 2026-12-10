@@ -31,6 +31,17 @@ from prop_hedge.core.supervisor import Supervisor
 log = logging.getLogger("prop_hedge")
 
 
+def _value_per_price(spec) -> float:
+    """Account money per 1.00 of price per lot: the broker's tick value
+    divided by the point. Falls back to the contract size only when the
+    terminal gave no tick value (right when the quote is the account's
+    currency)."""
+    pv = float(getattr(spec, "point_value", 0.0) or 0.0)
+    pt = float(getattr(spec, "point", 0.0) or 0.0)
+    if pv > 0 and pt > 0:
+        return pv / pt
+    return float(getattr(spec, "contract_size", 0.0) or 0.0)
+
 def _terminal(cfg, label: str):
     """The terminal this role talks to: the real one, or a simulated one.
 
@@ -661,11 +672,14 @@ def _capacity_facts(session, role, mandate) -> dict:
         value_per_dollar = 0.0
         for p in session.positions():
             spec = session.symbol_spec(p.symbol)
-            notional += p.volume * spec.contract_size * p.price_open
-            # $ of P&L per $1.00 of the instrument. For gold, 100 oz a lot, so
-            # one lot is $100. This is the number the float lives or dies by
-            # and nothing was reporting it.
-            value_per_dollar += p.volume * spec.contract_size
+            # **IN THE ACCOUNT'S MONEY, FOR ANY SYMBOL.** `contract_size` is
+            # in the QUOTE currency: right for gold and US indices, 150x off
+            # on GBPJPY. The broker's tick value is already in account money.
+            vpp = _value_per_price(spec)
+            notional += p.volume * vpp * p.price_open
+            # Account money of P&L per 1.00 of the instrument's price. For
+            # gold, 100 oz a lot, so one lot is $100.
+            value_per_dollar += p.volume * vpp
         if notional > 0:
             out["open_notional"] = round(notional, 2)
         if value_per_dollar > 0:
@@ -718,6 +732,21 @@ def _capacity_facts(session, role, mandate) -> dict:
         out["hedge_filling_mode"] = spec.filling_mode
     except Exception:
         out["symbol_tradable"] = False
+    # **MONEY PER 1.00 OF PRICE PER LOT, FOR EVERY SYMBOL THIS HEDGES**, keyed
+    # by the PROP name, in the hedge account's money. The control host prices
+    # an open hedge's reservation with it; before this it multiplied by a
+    # contract size, which is in the quote currency (yen on GBPJPY).
+    vpp_map = {}
+    for prop_name, hedge_name in (role.symbol_map or {}).items():
+        try:
+            v = _value_per_price(session.symbol_spec(hedge_name))
+        except Exception:
+            continue
+        if v > 0:
+            vpp_map[str(prop_name)] = round(v, 6)
+            vpp_map[str(hedge_name)] = round(v, 6)
+    if vpp_map:
+        out["value_per_price"] = vpp_map
 
     # WHAT IT COSTS TO CROSS THE BOOK RIGHT NOW, and when the quote last
     # moved. A hedge entered into a 400-point spread is 400 points of basis
@@ -776,7 +805,7 @@ def _capacity_facts(session, role, mandate) -> dict:
     # with `order_check` behind `need` it is now the SERVER's division, not
     # the terminal's, so a restriction can actually reach it.
     try:
-        notional = per_lot * spec.contract_size * session.tick(hedge_sym)[0]
+        notional = per_lot * _value_per_price(spec) * session.tick(hedge_sym)[0]
         implied = notional / need if need else 0.0
         # Three significant figures. A leverage is a broker's round number --
         # 2000, 1000, 200 -- and printing 1:2001 next to a tier of 1:2000

@@ -440,7 +440,7 @@ class HedgeRole:
         # own equity by the control host. `capacity_action` decides what
         # happens next, and it is `warn` by default -- see
         # `Mandate.capacity_action` for why refusing is not obviously safer.
-        thin = self._over_capacity(sizing.lots, open_lots)
+        thin = self._over_capacity(sizing.lots, open_lots, hedge_symbol)
         if thin and self.mandate.capacity_action == "refuse":
             why = f"{thin} - refusing, capacity_action is 'refuse'"
             return [Action("refused", ev.prop_ticket, detail=why,
@@ -782,7 +782,36 @@ class HedgeRole:
             log.debug("cannot total the open hedge lots: %s", exc)
             return 0.0
 
-    def _over_capacity(self, lots: float, open_lots: float) -> str | None:
+    def _notional(self, symbol: str, lots: float, price: float) -> float:
+        """Account money a position is worth: lots x the broker's money per
+        1.00 of price x price. Tick value, not contract size, so it is right
+        whatever currency the symbol is quoted in."""
+        spec = self.session.symbol_spec(symbol)
+        pv, pt = float(spec.point_value or 0.0), float(spec.point or 0.0)
+        per = pv / pt if pv > 0 and pt > 0 else float(spec.contract_size or 0.0)
+        return float(lots) * per * float(price)
+
+    def _over_capacity_money(self, lots: float, symbol: str) -> str | None:
+        cap = float(getattr(self.mandate, "capacity_notional", 0.0) or 0.0)
+        if cap <= 0:
+            return None
+        try:
+            held = sum(self._notional(p.symbol, p.volume, p.price_open)
+                       for p in self.session.positions())
+            bid, ask = self.session.tick(symbol)
+            new = self._notional(symbol, lots, ask or bid)
+        except Exception as exc:                    # noqa: BLE001
+            log.debug("cannot price the capacity in money: %s", exc)
+            return None
+        if held + new <= cap:
+            return ""
+        return (f"{held + new:,.0f} of hedge notional would be open "
+                f"({held:,.0f} already + {new:,.0f} now) against a float that "
+                f"carries {cap:,.0f} - THE HEDGE ACCOUNT IS THE SAFETY NET AND "
+                f"IT IS TOO THIN FOR THIS SIZE")
+
+    def _over_capacity(self, lots: float, open_lots: float,
+                       symbol: str | None = None) -> str | None:
         """Would this hedge take the book past what the float can carry?
 
         The ceiling arrives on the mandate (`Mandate.capacity_lots`) because
@@ -790,6 +819,12 @@ class HedgeRole:
         where the equity is known for certain. 0 means the host said nothing,
         and a limit nobody set is not a limit.
         """
+        # In money first: a lot is not a unit across instruments. "" means
+        # priced and fine; None means it could not be priced in money.
+        if symbol:
+            money = self._over_capacity_money(lots, symbol)
+            if money is not None:
+                return money or None
         cap = float(self.mandate.capacity_lots or 0.0)
         if cap <= 0:
             return None

@@ -5537,8 +5537,14 @@ def _float_is_thin(conn: sqlite3.Connection, cap: dict) -> bool:
     about whether the float is thin, which they would the moment one of them
     had a deadband and the other did not.
     """
-    ceiling = float(cap.get("lots") or 0.0)
-    open_lots = float(cap.get("open_lots") or 0.0)
+    # In money when the agent reported its open notional (any instrument);
+    # in lots only for an older agent, which is gold's unit.
+    if float(cap.get("notional_ceiling") or 0.0) > 0             and cap.get("open_notional") is not None:
+        ceiling = float(cap["notional_ceiling"])
+        open_lots = float(cap["open_notional"])
+    else:
+        ceiling = float(cap.get("lots") or 0.0)
+        open_lots = float(cap.get("open_lots") or 0.0)
     if ceiling <= 0:
         return False
     standing = conn.execute(

@@ -95,6 +95,10 @@ class Mandate:
     # number is measured, shipped, drawn on the gate and alerted on, and the
     # switch to a hard refusal is one field on the policy form.
     capacity_action: str = "warn"
+    # The same ceiling in the hedge account's money: notional the float
+    # carries against a percent move. Preferred over `capacity_lots`, which is
+    # in lots and so only means anything for one instrument. 0 = not sent.
+    capacity_notional: float = 0.0
     # K x 100 / starting_balance -- hedge lots per prop lot. Computed by the
     # control host where K is frozen, so the agent never divides by a balance it
     # would have to be told separately and could get wrong.
@@ -214,6 +218,7 @@ class Mandate:
             max_hedge_lots=float(d.get("max_hedge_lots", 0.0)),
             capacity_lots=float(d.get("capacity_lots") or 0.0),
             capacity_action=str(d.get("capacity_action") or "warn"),
+            capacity_notional=float(d.get("capacity_notional") or 0.0),
             lots_per_prop_lot=float(d.get("lots_per_prop_lot", 0.0)),
             hedge_ratio=float(d.get("hedge_ratio", 1.0)),
             version=int(d.get("version", 0)),
@@ -247,6 +252,7 @@ class Mandate:
             "max_hedge_lots": self.max_hedge_lots,
             "capacity_lots": self.capacity_lots,
             "capacity_action": self.capacity_action,
+            "capacity_notional": self.capacity_notional,
             "lots_per_prop_lot": self.lots_per_prop_lot,
             "hedge_ratio": self.hedge_ratio, "version": self.version,
             "issued_at": self.issued_at.isoformat() if self.issued_at else None,
