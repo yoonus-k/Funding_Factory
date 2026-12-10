@@ -90,8 +90,42 @@ def contracts(pol: dict) -> dict[str, float]:
     return out
 
 
-def contract_of(pol: dict, symbol) -> float:
-    return contracts(pol).get(norm_symbol(symbol), 100.0)
+def reported_contracts(conn: sqlite3.Connection) -> dict[str, float]:
+    """{normalised symbol: contract size} as the agents READ it off the
+    broker -- every prop fill carries its symbol's `trade_contract_size`.
+
+    **A GUESS OF 100 PRICED NASDAQ AS GOLD.** USTECm is 1 per lot, so a
+    25-lot Nasdaq hedge was held at 105,230 of the float instead of ~1,036,
+    and every other account read FLOAT SHORT on a float with 2,200 free."""
+    out: dict[str, float] = {}
+    try:
+        rows = conn.execute(
+            "SELECT json_extract(payload,'$.symbol') AS sym, "
+            "       json_extract(payload,'$.contract_size') AS c "
+            "  FROM factory_event "
+            " WHERE kind IN ('PROP_ORDER_FILLED','PROP_ORDER_PLACED') "
+            "   AND json_extract(payload,'$.contract_size') > 0 "
+            " ORDER BY event_id").fetchall()
+    except sqlite3.Error:
+        return out
+    for r in rows:
+        out[norm_symbol(r[0])] = float(r[1])
+    return out
+
+
+def contract_of(pol: dict, symbol, conn: sqlite3.Connection | None = None
+                ) -> float:
+    """Typed `symbol_contracts` first, then what the broker reported, then
+    gold's 100 -- the last only for a symbol nobody has traded yet."""
+    key = norm_symbol(symbol)
+    typed = contracts(pol)
+    if key in typed:
+        return typed[key]
+    if conn is not None:
+        got = reported_contracts(conn).get(key)
+        if got:
+            return got
+    return 100.0
 
 
 def _is_buy(order_type) -> bool | None:
@@ -155,7 +189,7 @@ def open_trades(conn: sqlite3.Connection, pol: dict) -> dict[int, list[dict]]:
         lots = _f(r["lots"])
         entry = _f(r["prop_entry"])
         tp, sl = _f(r["prop_tp"]), _f(r["prop_sl"])
-        c = contract_of(pol, r["symbol"])
+        c = contract_of(pol, r["symbol"], conn)
         win = lots * c * abs(tp - entry) if tp and entry else None
         risk = lots * c * abs(entry - sl) if sl and entry else 0.0
         if win is None:
